@@ -1,7 +1,8 @@
 /**
  * Audio capture and analysis. Nothing in this file draws.
  *
- *   AudioCapture  - asks the browser for a stream (mic, or tab/system audio)
+ *   AudioCapture  - asks the browser for a stream (mic, tab/system audio, or a
+ *                   tab chosen through the extension)
  *   AudioEngine   - turns that stream into the signals the visuals read
  *   BeatTracker   - onsets, beats and BPM
  *   BandEnergy    - low / mid / high energy, normalized 0..1
@@ -52,6 +53,36 @@ class AudioCapture {
       !AudioCapture.isMobile() &&
       typeof navigator.mediaDevices?.getDisplayMedia === "function"
     );
+  }
+
+  /**
+   * The tab whose extension icon was clicked, or null on the regular web page.
+   * extension/background.js passes it in the address.
+   */
+  static get extensionTabId() {
+    if (location.protocol !== "chrome-extension:") return null;
+    return Number(new URLSearchParams(location.search).get("tab"));
+  }
+
+  /** Extension only: captures a tab with no prompt and no sharing bar. */
+  static async openExtensionTab(tabId) {
+    let streamId;
+    try {
+      streamId = await chrome.tabCapture.getMediaStreamId({
+        targetTabId: tabId,
+      });
+    } catch (error) {
+      console.warn("Tab capture refused:", error);
+      throw new AudioCaptureError(
+        "tab-unavailable",
+        "Can't listen to that tab. Go to your music and click the visualizer's extension icon there.",
+      );
+    }
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId },
+      },
+    });
   }
 
   static async openMicrophone() {
@@ -316,8 +347,10 @@ class AudioEngine {
    *
    * @param {() => Promise<MediaStream>} openStream
    * @param {() => void} onEnded called if the source ends by itself
+   * @param {{playThrough?: boolean}} options playThrough sends the sound on to
+   *   the speakers, for sources the browser mutes while they are captured
    */
-  async start(openStream, onEnded) {
+  async start(openStream, onEnded, { playThrough = false } = {}) {
     this.stop();
     const context = new (window.AudioContext || window.webkitAudioContext)();
     let stream = null;
@@ -332,7 +365,7 @@ class AudioEngine {
 
     this.context = context;
     this.stream = stream;
-    this._connect();
+    this._connect(playThrough);
     // track.stop() does not fire "ended", so this is always the user or the OS.
     stream.getAudioTracks()[0].addEventListener("ended", () => {
       if (this.stream === stream) onEnded();
@@ -379,10 +412,10 @@ class AudioEngine {
 
   /**
    * Two FFT sizes run side by side. The long one separates bass notes; the
-   * short one keeps hi-hats and snares tight. Nothing is routed to the
-   * speakers, so there is no echo or feedback.
+   * short one keeps hi-hats and snares tight. Unless `playThrough` is set,
+   * nothing is routed to the speakers, so there is no echo or feedback.
    */
-  _connect() {
+  _connect(playThrough) {
     const context = this.context;
     const source = context.createMediaStreamSource(this.stream);
     const sizeFor = (seconds) =>
@@ -398,6 +431,7 @@ class AudioEngine {
     this._short = analyser(sizeFor(0.021));
     source.connect(this._long);
     source.connect(this._short);
+    if (playThrough) source.connect(context.destination);
 
     this._longDb = new Float32Array(this._long.frequencyBinCount);
     this._shortDb = new Float32Array(this._short.frequencyBinCount);

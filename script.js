@@ -448,9 +448,14 @@ class AudioVisualizer {
 
     this._debugMenuVisible = false;
 
+    // Set only when running as the browser extension
+    this.extensionTabId = AudioCapture.extensionTabId;
+    document.body.classList.toggle("extension", this.extensionTabId !== null);
+
     this.init();
     this.loadUserPreferences(); // Load saved preferences
     this.updateButtonStates(); // Initialize button states
+    if (this.extensionTabId !== null) this.startExtensionTab();
   }
 
   init() {
@@ -461,7 +466,11 @@ class AudioVisualizer {
   setupEventListeners() {
     document
       .getElementById("startBtn")
-      .addEventListener("click", () => this.startMicrophone());
+      .addEventListener("click", () =>
+        this.extensionTabId !== null
+          ? this.startExtensionTab()
+          : this.startMicrophone(),
+      );
     document
       .getElementById("screenShareBtn")
       .addEventListener("click", () => this.startScreenShare());
@@ -666,6 +675,19 @@ class AudioVisualizer {
     });
   }
 
+  startExtensionTab() {
+    return this.startAudio(
+      () => AudioCapture.openExtensionTab(this.extensionTabId),
+      {
+        request: "Connecting to your music...",
+        active: "Listening to your music",
+        ended:
+          "The music tab was closed. Open your music and click the visualizer's extension icon there.",
+      },
+      { playThrough: true }, // the browser mutes a tab while it is captured
+    );
+  }
+
   startScreenShare() {
     if (!AudioCapture.canCaptureSystemAudio()) {
       return this.startAudio(() => AudioCapture.openMicrophone(), {
@@ -682,15 +704,19 @@ class AudioVisualizer {
     });
   }
 
-  async startAudio(openStream, messages) {
+  async startAudio(openStream, messages, options) {
     if (this._starting || this.isPlaying) return;
     this._starting = true;
     this.updateStatus(messages.request, "active");
     try {
-      await this.audio.start(openStream, () => {
-        this.stopVisualizer();
-        this.updateStatus(messages.ended, "info");
-      });
+      await this.audio.start(
+        openStream,
+        () => {
+          this.stopVisualizer();
+          this.updateStatus(messages.ended, "info");
+        },
+        options,
+      );
       this.isPlaying = true;
       this.updateStatus(messages.active, "active");
       this.startVisualization();
@@ -2431,6 +2457,13 @@ class AudioVisualizer {
         startBtn.textContent = "🎤 Start Microphone";
         stopBtn.textContent = "⏸ Pause";
         stopBtn.setAttribute("aria-label", "Pause visualizer");
+      }
+
+      if (this.extensionTabId !== null) {
+        // One source, already chosen: only Pause and Resume make sense.
+        screenShareBtn.hidden = true;
+        startBtn.hidden = this.isPlaying;
+        startBtn.textContent = "▶ Resume";
       }
     }
   }

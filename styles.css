@@ -423,6 +423,11 @@ header p {
   box-shadow: none;
 }
 
+/* The extension window opens beside the music, so the space goes to the canvas */
+body.extension header {
+  display: none;
+}
+
 body.cursor-hidden {
   cursor: none;
 }
