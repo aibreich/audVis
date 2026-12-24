@@ -71,7 +71,6 @@ audVis/
 ├─ script.js             # Render loop, all visual modes, UI
 ├─ styles.css            # Material-inspired dark UI + fullscreen overlay behavior
 ├─ demo.html             # Static usage/demo page (no app logic)
-├─ streaming-service.js  # Streaming platform detection + demo oscillator stream (currently not integrated)
 └─ README.md             # Project documentation
 ```
 
@@ -109,7 +108,6 @@ audVis/
   - `demo.html` is maintained alongside `index.html`; if a mode is missing from either, treat that as a bug.
 
 - ❌ **Planned / scaffolded but not integrated**
-  - **Streaming URL support** (YouTube/Spotify/Apple Music): implemented as `streaming-service.js` (platform detection + demo oscillator stream), but **not imported/used** by `index.html`/`script.js`.
   - **Audio file upload**: no UI control and no implementation path in `script.js` currently.
   - **Preferences import/export UI**: `exportPreferences()` / `importPreferences()` exist in `script.js`, but no UI elements call them.
 
@@ -128,8 +126,6 @@ audVis/
 
 ## Roadmap
 
-- **Streaming support integration**
-  - Wire `streaming-service.js` into the app and add a URL input + start/stop controls
 - **UI improvements**
   - Tighten `demo.html` to reflect the live feature set
   - Optional: formalize the Material-inspired dark theme (tokens already exist in `styles.css`)
