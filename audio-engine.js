@@ -251,7 +251,7 @@ class BandEnergy {
     const combined =
       this.lowNorm * 0.45 + this.midNorm * 0.35 + this.highNorm * 0.2;
     this.combinedNorm +=
-      (combined - this.combinedNorm) * smoothingStep(dtMs, 120);
+      (combined - this.combinedNorm) * smoothingStep(dtMs, 200);
   }
 
   _normalize(band, x, dtMs) {
@@ -269,16 +269,12 @@ class BandEnergy {
 }
 
 class AudioEngine {
-  constructor({ bandCount = 128, wavePoints = 512 } = {}) {
+  constructor({ bandCount = 128 } = {}) {
     // --- Outputs, reused every frame ---
     /** Level per band, 0..255. Fast: what bars and circles should read. */
     this.spectrum = new Float32Array(bandCount);
     /** The same bands with slower motion, for drifting point clouds. */
     this.smoothSpectrum = new Float32Array(bandCount);
-    /** Waveform, roughly -1..1, aligned so a steady note stands still. */
-    this.wave = new Float32Array(wavePoints);
-    this.waveLeft = new Float32Array(wavePoints);
-    this.waveRight = new Float32Array(wavePoints);
     this.beat = new BeatTracker();
     this.bands = new BandEnergy();
 
@@ -294,8 +290,9 @@ class AudioEngine {
     /** Auto-gain never amplifies past this, so a silent room stays still. */
     this.minReferenceDb = -62;
     this.referenceFallDbPerSec = 2;
-    this.attackMs = 12;
-    this.releaseMs = 130;
+    /** Bar rise and fall. Raise either for calmer motion, lower for snappier. */
+    this.attackMs = 35;
+    this.releaseMs = 320;
 
     this.context = null;
     this.stream = null;
@@ -367,20 +364,15 @@ class AudioEngine {
       dtMs,
     );
     this.beat.update(this._flux(), timestampMs, dtMs);
-    this._updateWave(dtMs);
   }
 
   _resetState() {
     this._lastTs = 0;
     this._referenceDb = -40;
-    this._peak = 0;
     this._levels.fill(0);
     this._previousLevels.fill(0);
     this.spectrum.fill(0);
     this.smoothSpectrum.fill(0);
-    this.wave.fill(0);
-    this.waveLeft.fill(0);
-    this.waveRight.fill(0);
     this.beat.reset();
     this.bands.reset();
   }
@@ -407,18 +399,8 @@ class AudioEngine {
     source.connect(this._long);
     source.connect(this._short);
 
-    this._left = analyser(this._long.fftSize);
-    this._right = analyser(this._long.fftSize);
-    const splitter = context.createChannelSplitter(2);
-    source.connect(splitter);
-    splitter.connect(this._left, 0);
-    splitter.connect(this._right, 1);
-
     this._longDb = new Float32Array(this._long.frequencyBinCount);
     this._shortDb = new Float32Array(this._short.frequencyBinCount);
-    this._time = new Float32Array(this._long.fftSize);
-    this._timeLeft = new Float32Array(this._long.fftSize);
-    this._timeRight = new Float32Array(this._long.fftSize);
     this._layoutBands();
   }
 
@@ -515,10 +497,15 @@ class AudioEngine {
   _updateSpectrum(dtMs) {
     const attack = smoothingStep(dtMs, this.attackMs);
     const release = smoothingStep(dtMs, this.releaseMs);
-    const slowAttack = smoothingStep(dtMs, 60);
-    const slowRelease = smoothingStep(dtMs, 300);
+    const slowAttack = smoothingStep(dtMs, 120);
+    const slowRelease = smoothingStep(dtMs, 500);
+    const levels = this._levels;
+    const last = levels.length - 1;
     for (let i = 0; i < this._levels.length; i++) {
-      const target = this._levels[i] * 255;
+      // Sharing with the neighbours stops single bars from flickering alone.
+      const around =
+        levels[Math.max(0, i - 1)] + levels[Math.min(last, i + 1)];
+      const target = (levels[i] * 0.5 + around * 0.25) * 255;
       const fast = target - this.spectrum[i];
       this.spectrum[i] += fast * (fast > 0 ? attack : release);
       const slow = target - this.smoothSpectrum[i];
@@ -556,55 +543,5 @@ class AudioEngine {
       }
     }
     return (0.7 * low) / lowCount + (0.3 * rest) / restCount;
-  }
-
-  _updateWave(dtMs) {
-    this._long.getFloatTimeDomainData(this._time);
-    this._left.getFloatTimeDomainData(this._timeLeft);
-    this._right.getFloatTimeDomainData(this._timeRight);
-
-    let peak = 0;
-    let rightPeak = 0;
-    for (let i = 0; i < this._time.length; i++) {
-      peak = Math.max(
-        peak,
-        Math.abs(this._timeLeft[i]),
-        Math.abs(this._timeRight[i]),
-      );
-      rightPeak = Math.max(rightPeak, Math.abs(this._timeRight[i]));
-    }
-    this._peak +=
-      (peak - this._peak) * smoothingStep(dtMs, peak > this._peak ? 20 : 1500);
-    // Same idea as the spectrum's auto-gain, with a floor so hiss stays flat.
-    const gain = 0.8 / Math.max(0.01, this._peak);
-
-    // Mono sources leave the right channel empty.
-    const right = rightPeak === 0 ? this._timeLeft : this._timeRight;
-    const stride = Math.max(1, Math.round(this.sampleRate / 24000));
-    const start = this._findTrigger(this.wave.length * stride);
-    for (let i = 0; i < this.wave.length; i++) {
-      const at = start + i * stride;
-      this.wave[i] = this._time[at] * gain;
-      this.waveLeft[i] = this._timeLeft[at] * gain;
-      this.waveRight[i] = right[at] * gain;
-    }
-  }
-
-  /**
-   * Latest point where the bass-heavy part of the signal crosses zero going
-   * up, leaving `length` samples after it. Works like an oscilloscope trigger.
-   */
-  _findTrigger(length) {
-    const time = this._time;
-    const latest = time.length - length;
-    const smooth = smoothingStep(1000 / this.sampleRate, 1); // ~160 Hz low-pass
-    let value = 0;
-    let trigger = latest;
-    for (let i = 0; i < latest; i++) {
-      const next = value + (time[i] - value) * smooth;
-      if (value < 0 && next >= 0) trigger = i;
-      value = next;
-    }
-    return trigger;
   }
 }

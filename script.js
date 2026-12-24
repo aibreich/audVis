@@ -306,11 +306,6 @@ class AudioVisualizer {
     this.frequencyData = this.audio.spectrum;
     this.smoothedFrequencyData = this.audio.smoothSpectrum;
 
-    // Lissajous mode buffers (time-domain smoothing; no per-frame allocations)
-    this._lissX = new Float32Array(this.audio.wave.length);
-    this._lissY = new Float32Array(this.audio.wave.length);
-    this._lissT = 0; // running phase for infinity motion
-
     // Rhythm / beat tracking (kept lightweight, no per-frame allocations)
     this.rhythm = this.audio.beat;
     this.energyNorm = this.audio.bands;
@@ -342,34 +337,11 @@ class AudioVisualizer {
     this.raindropInterval = 200; // Create raindrop every 200ms when bars are active (increased from 100ms)
     this.barRaindropTimers = []; // Individual timers for each bar position
 
-    // Particle flow effect properties
-    // Keep a relatively small, fixed pool for performance.
-    this.particleFlowParticles = [];
-    // Hard-cap to a low, safe range (will be clamped again in init).
-    this.particleFlowCount = 120;
-    this._particleFlowFrame = 0;
-
-    // Adaptive quality: dynamically adjusts particle count when the renderer is under load.
-    // Key design choice: only touches Particle Flow (other modes remain visually identical).
+    // Frame timing, shown in the debug menu
     this._perf = {
       avgFrameMs: 0,
       lastFrameTs: 0,
-      lastAdjustTs: 0,
     };
-    this._particlePerf = {
-      // Conservative thresholds: aim for smoothness over maximum particle density.
-      adjustCooldownMs: 2200,
-      slowFactor: 1.35, // avgFrameMs > budget * slowFactor => reduce particles
-      fastFactor: 0.85, // avgFrameMs < budget * fastFactor => increase particles
-      stepDown: 10,
-      stepUp: 6,
-      minCount: 70,
-      maxCount: 140,
-    };
-    // Tiny cache to reduce per-particle HSLA string churn in Particle Flow.
-    // Cleared opportunistically when it grows too large.
-    this._hslaCache = new Map();
-    this._hslaCacheMax = 2048;
 
     // Audio Geometry (3D particle graph, FFT-driven)
     this._agCap = 1500;
@@ -477,7 +449,6 @@ class AudioVisualizer {
     this._debugMenuVisible = false;
 
     this.init();
-    this.initParticleFlowPool();
     this.loadUserPreferences(); // Load saved preferences
     this.updateButtonStates(); // Initialize button states
   }
@@ -624,7 +595,6 @@ class AudioVisualizer {
         avgMs != null ? avgMs.toFixed(2) + " ms" : "—"
       }${fpsFromAvg ? `  (~${fpsFromAvg} fps)` : ""}`,
       `style profile: ${this.style?.profile ?? "—"}`,
-      `particles: ${this.particleFlowCount ?? "—"} (particle flow pool)`,
       `beat BPM est.: ${bpmLine}`,
       `low/mid/high: ${[
         this.energyNorm.lowNorm,
@@ -681,10 +651,6 @@ class AudioVisualizer {
     // Ensure context is available
     if (!this.ctx) {
       this.ctx = this.canvas.getContext("2d");
-    }
-
-    if (this.particleFlowParticles && this.particleFlowParticles.length > 0) {
-      this.initParticleFlowPool();
     }
   }
 
@@ -777,7 +743,6 @@ class AudioVisualizer {
         return;
       }
 
-      // Lightweight performance tracking for adaptive Particle Flow quality.
       // We track *rendered* frame times (after throttle) so the signal is stable.
       if (!this._perf.lastFrameTs) this._perf.lastFrameTs = timestamp;
       const renderedDelta = timestamp - this._perf.lastFrameTs;
@@ -872,10 +837,6 @@ class AudioVisualizer {
       this.visualIntensity +=
         (targetIntensity - this.visualIntensity) * alphaIntensity;
 
-      // Adaptive particle count (Particle Flow only).
-      // Keeps the rest of the app identical while smoothing the heaviest mode.
-      this.maybeAdjustParticleFlowQuality(timestamp);
-
       this.draw();
       this._beatPending = false;
       if (this._debugMenuVisible) this.updateDebugMenuReadout();
@@ -883,38 +844,6 @@ class AudioVisualizer {
     };
 
     this.animationId = requestAnimationFrame(animate);
-  }
-
-  maybeAdjustParticleFlowQuality(timestampMs) {
-    if (this.visualType !== "particleFlow") return;
-    const perf = this._perf;
-    const cfg = this._particlePerf;
-    if (!perf || !cfg) return;
-
-    const budget = 1000 / (this.targetFPS || 45);
-    const now = timestampMs || performance.now();
-    if (perf.lastAdjustTs && now - perf.lastAdjustTs < cfg.adjustCooldownMs) {
-      return;
-    }
-
-    const avg = perf.avgFrameMs || 0;
-    if (!avg) return;
-
-    let next = this.particleFlowCount || 120;
-    if (avg > budget * cfg.slowFactor) {
-      next = Math.max(cfg.minCount, next - cfg.stepDown);
-    } else if (avg < budget * cfg.fastFactor) {
-      next = Math.min(cfg.maxCount, next + cfg.stepUp);
-    } else {
-      return;
-    }
-
-    if (next !== this.particleFlowCount) {
-      this.particleFlowCount = next;
-      // Reinit the pool to match the new target count.
-      this.initParticleFlowPool();
-      perf.lastAdjustTs = now;
-    }
   }
 
   stopVisualization() {
@@ -1103,23 +1032,11 @@ class AudioVisualizer {
       }
     }
 
-    // Lissajous looks best with a subtle decay trail (stable, non-flashy).
-    if (this.visualType === "lissajous") {
-      // Higher alpha = faster fade (shorter afterimage)
-      // Make it noticeably faster (near-clear) while still keeping a tiny trail.
-      ctx.fillStyle = "rgba(6, 7, 9, 0.70)";
-      ctx.fillRect(0, 0, w, h);
-    } else if (this.visualType === "painter") {
+    if (this.visualType === "painter") {
       // Full clear + solid backdrop each frame (no stacked semi-transparent fills — those grey out the canvas).
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = "#0f1014";
       ctx.fillRect(0, 0, w, h);
-    } else if (
-      this.visualType === "particleFlow" ||
-      this.visualType === "audioGeometry"
-    ) {
-      // No trails: hard clear every frame.
-      ctx.clearRect(0, 0, w, h);
     } else {
       ctx.clearRect(0, 0, w, h);
     }
@@ -1133,14 +1050,8 @@ class AudioVisualizer {
     ctx.globalAlpha = 0.85 + Math.min(0.15, this.visualIntensity * 0.15);
 
     switch (this.visualType) {
-      case "waveform":
-        this.drawWaveform();
-        break;
       case "circular":
         this.drawCircular();
-        break;
-      case "lissajous":
-        this.drawLissajous();
         break;
       case "frequency2x":
         this.drawFrequencyBars2x();
@@ -1153,9 +1064,6 @@ class AudioVisualizer {
         break;
       case "circles":
         this.drawCircles();
-        break;
-      case "particleFlow":
-        this.drawParticleFlow();
         break;
       case "audioGeometry":
         this.drawAudioGeometry();
@@ -1170,71 +1078,6 @@ class AudioVisualizer {
     this._lastVisualType = this.visualType;
 
     // Removed updateAudioInfo() for better performance
-  }
-
-  drawLissajous() {
-    if (!this.canvas || !this.ctx) return;
-
-    const ctx = this.ctx;
-    const left = this.audio.waveLeft;
-    const right = this.audio.waveRight;
-    const n = left.length;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-
-    // Make the sensitivity slider meaningfully affect Lissajous
-    const sens = Number.isFinite(this.sensitivity) ? this.sensitivity : 1;
-    // Boost more than other modes, but clamp to keep it stable.
-    const sensMul = clamp(0.85 + sens * 0.55, 0.9, 2.1);
-
-    // Time-domain smoothing factor: stable when calm, slightly snappier when energetic.
-    const energy = this.visualEnergy || 0;
-    const alpha = 0.35 + energy * 0.3; // 0.35..0.65
-    const detail = this.behavior ? this.behavior.detailIntensityMultiplier : 1;
-    const step = detail < 0.95 ? 2 : 1; // small perf win on "low detail" profiles
-
-    // Left against right, with right delayed a little: identical channels would
-    // otherwise collapse into a diagonal line.
-    const off = (n * 0.25) | 0;
-
-    // Smooth into normalized [-1..1] buffers (no allocations)
-    for (let i = 0; i < n; i++) {
-      this._lissX[i] += (left[i] - this._lissX[i]) * alpha;
-      this._lissY[i] += (right[(i + off) % n] - this._lissY[i]) * alpha;
-    }
-
-    // Visual styling (single stroke, oscilloscope feel)
-    const hue = ((this.hueOffset || 0) + 200) % 360;
-    const lightness = 54 + energy * 10;
-    const a = 0.9;
-
-    ctx.save();
-    ctx.translate(w * 0.5, h * 0.5);
-
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.strokeStyle = `hsla(${hue}, 85%, ${lightness}%, ${a})`;
-    ctx.lineWidth = (1.2 + energy * 2.8) * detail * (0.85 + sensMul * 0.35);
-
-    // Subtle glow; energy-driven but kept smooth by visualEnergy
-    ctx.shadowColor = `hsla(${hue}, 90%, 60%, 0.65)`;
-    ctx.shadowBlur = (8 + energy * 18) * (0.8 + sensMul * 0.35);
-
-    const scale =
-      0.44 * Math.min(w, h) * (0.92 + energy * 0.05) * (0.82 + sensMul * 0.28);
-
-    ctx.beginPath();
-    for (let i = 0; i < n; i += step) {
-      const x = this._lissX[i] * scale;
-      const y = this._lissY[i] * scale;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    // Close the loop for a continuous shape (improves stability perception)
-    ctx.closePath();
-    ctx.stroke();
-
-    ctx.restore();
   }
 
   // Raindrop effect methods for Frequency 3x
@@ -1307,40 +1150,6 @@ class AudioVisualizer {
       this.ctx.closePath();
       this.ctx.fill();
     });
-  }
-
-  drawWaveform() {
-    if (!this.canvas) return;
-
-    const ctx = this.ctx;
-    const wave = this.audio.wave;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const energy = this.visualEnergy || 0;
-    const detail = this.behavior ? this.behavior.detailIntensityMultiplier : 1;
-    const colorShift = this.behavior ? this.behavior.colorShift : 0;
-    const hue = this.getHue(energy * 255 * this.sensitivity, colorShift * 10);
-    const sliceWidth = w / (wave.length - 1);
-
-    const trace = (direction) => {
-      ctx.beginPath();
-      for (let i = 0; i < wave.length; i++) {
-        const v = clamp(wave[i] * this.sensitivity, -1, 1) * direction;
-        const x = i * sliceWidth;
-        const y = h / 2 + v * h * 0.45;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    };
-
-    // Rhythm/detail gently modulates thickness (continuous, no pulses)
-    ctx.lineWidth = 4 * detail;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = `hsla(${hue}, 80%, ${45 + energy * 20}%, ${0.35 + energy * 0.3})`;
-    trace(-1); // mirror, behind
-    ctx.strokeStyle = `hsl(${hue}, 85%, ${55 + energy * 20}%)`;
-    trace(1);
   }
 
   drawCircular() {
@@ -1664,78 +1473,6 @@ class AudioVisualizer {
         this.ctx.shadowBlur = 0; // Reset shadow
       }
     }
-  }
-
-  initParticleFlowPool() {
-    if (!this.canvas) return;
-
-    // Clamp particle count to a safe range for performance.
-    const desiredCount = this.particleFlowCount || 120;
-    const count = Math.max(60, Math.min(140, desiredCount));
-    this.particleFlowCount = count;
-    const w = this.canvas.width || 1200;
-    const h = this.canvas.height || 800;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const minDim = Math.min(w, h);
-    const tau = Math.PI * 2;
-
-    if (
-      !this.particleFlowParticles ||
-      this.particleFlowParticles.length !== count
-    ) {
-      // Create a fixed-size pool; objects are reused and never reallocated per-frame.
-      this.particleFlowParticles = new Array(count);
-      for (let i = 0; i < count; i++) {
-        this.particleFlowParticles[i] = {
-          x: cx,
-          y: cy,
-          vx: 0,
-          vy: 0,
-          life: 0,
-          alpha: 0.2,
-          // Stable per-particle seed drives variation without extra allocations.
-          seed: i * 0.61803398875,
-          hueOffset: (i * 17) % 360,
-        };
-      }
-    }
-
-    for (let i = 0; i < count; i++) {
-      const p = this.particleFlowParticles[i];
-      const angle = (i / count) * tau;
-      const band = (i % 23) / 23;
-      const radius = minDim * (0.08 + band * 0.36);
-      const twist = 0.8 + (i % 7) * 0.17;
-
-      p.x = cx + Math.cos(angle * 1.7 + p.seed) * radius * twist * 0.55;
-      p.y = cy + Math.sin(angle * 1.3 + p.seed * 0.9) * radius * twist * 0.55;
-      p.vx = Math.cos(angle + p.seed) * 0.2;
-      p.vy = Math.sin(angle + p.seed * 1.1) * 0.2;
-      p.life = (i % 100) / 100;
-      // Base alpha is light; final alpha is modulated during draw.
-      p.alpha = 0.15 + (i % 10) * 0.02;
-    }
-
-    this._particleFlowFrame = 0;
-  }
-
-  respawnParticleFlowParticle(p, index, frame, cx, cy, minDim) {
-    const tau = Math.PI * 2;
-    const seed = p.seed + index * 0.137 + frame * 0.0017;
-    const angle = (seed % 1) * tau;
-    const radius = minDim * (0.08 + ((index % 11) / 11) * 0.28);
-    const offsetX = Math.cos(angle) * radius;
-    const offsetY = Math.sin(angle) * radius;
-    const drift = 0.35 + (index % 7) * 0.06;
-
-    p.x = cx + offsetX;
-    p.y = cy + offsetY;
-    // Give a gentle outward drift without extra trig at runtime.
-    p.vx = Math.cos(angle) * drift;
-    p.vy = Math.sin(angle) * drift;
-    p.alpha = 0.18 + (index % 8) * 0.02;
-    p.life = seed % 1;
   }
 
   _resetAudioGeometry() {
@@ -2411,168 +2148,6 @@ class AudioVisualizer {
     }
   }
 
-  drawParticleFlow() {
-    if (!this.canvas || !this.ctx) return;
-    if (
-      !this.particleFlowParticles ||
-      this.particleFlowParticles.length === 0
-    ) {
-      this.initParticleFlowPool();
-    }
-    if (!this.particleFlowParticles || this.particleFlowParticles.length === 0)
-      return;
-
-    const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const particles = this.particleFlowParticles;
-    const behavior = this.behavior;
-    const lowEnergy = this.energyNorm ? clamp01(this.energyNorm.lowNorm) : 0;
-    const midEnergy = this.energyNorm ? clamp01(this.energyNorm.midNorm) : 0;
-    const highEnergy = this.energyNorm ? clamp01(this.energyNorm.highNorm) : 0;
-    const motion = behavior ? behavior.motionSpeedMultiplier : 1;
-    const detail = behavior ? behavior.detailIntensityMultiplier : 1;
-    const colorShift = behavior ? behavior.colorShift : 0;
-    const beatEnv = behavior ? clamp01(behavior.beatEnv) : 0;
-    const frame = this._particleFlowFrame++;
-    const tau = Math.PI * 2;
-    // Beat envelope adds a smooth directional "surge" (no impulses).
-    const beatSwirlBoost = 1 + beatEnv * 1.55;
-    const beatOutBoost = 1 + beatEnv * 1.15;
-    const swirlForce = (0.004 + midEnergy * 0.11) * motion * beatSwirlBoost;
-    const outwardForce = (0.02 + lowEnergy * 0.18) * motion * beatOutBoost;
-    const jitterForce = (0.001 + highEnergy * 0.035) * (0.85 + detail * 0.15);
-    const maxSpeed = 3.2 + lowEnergy * 1.6 + midEnergy * 1.1 + highEnergy * 0.8;
-    const minDim = Math.min(cx, cy);
-    const maxSpeedSq = maxSpeed * maxSpeed;
-    const offscreenLimit = Math.max(40, minDim * 0.18);
-    const respawnLimitX = cx * 2 + offscreenLimit;
-    const respawnLimitY = cy * 2 + offscreenLimit;
-
-    // Cache style components that are shared across particles.
-    const baseHueOffset =
-      this.hueOffset +
-      colorShift * 80 +
-      lowEnergy * 28 +
-      midEnergy * 90 +
-      highEnergy * 135;
-    const saturation = 78;
-
-    const minDimSafe = Math.max(1, minDim);
-
-    // Local helpers to reduce allocations in the hot path.
-    const hslaCache = this._hslaCache;
-    const hslaCacheMax = this._hslaCacheMax || 2048;
-    const getCachedHsla = (hueInt, satInt, lightInt, alphaBucket) => {
-      // alphaBucket is an integer 0..100, representing alpha in steps of 0.01.
-      // This slightly quantizes alpha but is visually indistinguishable and cuts string churn.
-      const key =
-        (hueInt & 511) + "|" + satInt + "|" + lightInt + "|" + alphaBucket;
-      let v = hslaCache.get(key);
-      if (v) return v;
-      v = `hsla(${hueInt}, ${satInt}%, ${lightInt}%, ${alphaBucket * 0.01})`;
-      hslaCache.set(key, v);
-      // Opportunistic cap to avoid unbounded memory growth.
-      if (hslaCache.size > hslaCacheMax) hslaCache.clear();
-      return v;
-    };
-
-    for (let i = 0; i < particles.length; i++) {
-      const p = particles[i];
-      const dx = p.x - cx;
-      const dy = p.y - cy;
-      const distSq = dx * dx + dy * dy + 0.001;
-      const invDist = 1 / Math.sqrt(distSq);
-      const radialX = dx * invDist;
-      const radialY = dy * invDist;
-      const tangentX = -radialY;
-      const tangentY = radialX;
-
-      // Beat: gently increases coherence of the swirl (feels like a "direction change").
-      const swirlCoherence = 0.75 + (i % 5) * 0.05 + beatEnv * 0.12;
-      p.vx += radialX * outwardForce;
-      p.vy += radialY * outwardForce;
-      p.vx += tangentX * swirlForce * swirlCoherence;
-      p.vy += tangentY * swirlForce * swirlCoherence;
-
-      // Lightweight jitter: derived later from a single sin call (see below),
-      // avoids multiple trig calls per particle.
-
-      const centerPull = 0.00004 * (1 - lowEnergy);
-      p.vx -= dx * centerPull;
-      p.vy -= dy * centerPull;
-
-      p.vx *= 0.98;
-      p.vy *= 0.98;
-
-      const speedSq = p.vx * p.vx + p.vy * p.vy;
-      if (speedSq > maxSpeedSq) {
-        const scale = maxSpeed / Math.sqrt(speedSq);
-        p.vx *= scale;
-        p.vy *= scale;
-      }
-
-      p.x += p.vx;
-      p.y += p.vy;
-
-      if (
-        p.x < -offscreenLimit ||
-        p.x > respawnLimitX ||
-        p.y < -offscreenLimit ||
-        p.y > respawnLimitY
-      ) {
-        this.respawnParticleFlowParticle(p, i, frame, cx, cy, minDim);
-        continue;
-      }
-
-      p.life += 0.0025 + highEnergy * 0.003 + midEnergy * 0.0015;
-      if (p.life > 1) p.life -= 1;
-
-      // Avoid a 2nd sqrt: dist = 1 / invDist.
-      const dist = 1 / invDist;
-      const centerMix = 1 - Math.min(1, dist / minDimSafe);
-
-      // Single trig call per particle: drives both pulse and subtle jitter.
-      const phase = p.life * tau + p.seed;
-      const s = Math.sin(phase);
-      const absS = s < 0 ? -s : s;
-
-      // Use the same sin result for a soft size/brightness pulse.
-      const pulse = 0.88 + 0.12 * absS;
-
-      // Very small, smooth jitter based on the same phase.
-      const jitterX = s * jitterForce;
-      const jitterY = (s * 1.31 - 0.2) * jitterForce;
-      p.x += jitterX;
-      p.y += jitterY;
-
-      // Hue is used as an integer for caching (visual match is unchanged).
-      let hue = (baseHueOffset + p.hueOffset) % 360;
-      if (hue < 0) hue += 360;
-      hue = hue | 0;
-      const alpha = clamp(
-        p.alpha * 0.7 + centerMix * 0.24 + highEnergy * 0.12,
-        0.06,
-        0.75,
-      );
-      const sizeBase =
-        1.85 +
-        (i % 5) * 0.32 +
-        lowEnergy * 0.8 +
-        midEnergy * 0.35 +
-        highEnergy * 0.45 +
-        centerMix * 0.7;
-      const size = sizeBase * pulse * 1.3;
-
-      const lightness = (54 + centerMix * 14) | 0;
-      const alphaBucket = Math.max(6, Math.min(75, (alpha * 100 + 0.5) | 0));
-      ctx.fillStyle = getCachedHsla(hue, saturation, lightness, alphaBucket);
-      ctx.fillRect(p.x, p.y, size, size);
-    }
-  }
-
   updateStatus(message, type = "active") {
     const statusElement = document.getElementById("statusText");
     const statusContainer = document.querySelector(".status");
@@ -2621,10 +2196,7 @@ class AudioVisualizer {
       if (savedVisualType) {
         const visualTypeSelect = document.getElementById("visualType");
         const allowedModes = new Set([
-          "waveform",
           "circular",
-          "lissajous",
-          "particleFlow",
           "frequency2x",
           "frequency3x",
           "frequency4x",
@@ -2775,10 +2347,7 @@ class AudioVisualizer {
 
         if (visualTypeSelect) {
           const allowedModes = new Set([
-            "waveform",
             "circular",
-            "lissajous",
-            "particleFlow",
             "frequency2x",
             "frequency3x",
             "frequency4x",

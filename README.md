@@ -10,15 +10,13 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
   - **Tab / system audio (desktop)** (`getDisplayMedia`). Chrome and Edge only: tab audio everywhere, full system audio on Windows and ChromeOS
   - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
-  - **Waveform**
   - **Circular**
-  - **Lissajous** (oscilloscope-style curve with subtle trails)
-  - **Particle Flow** (fixed particle pool; energy-driven swirl/outflow)
   - **Frequency 2x** (mirrored bars from bottom)
   - **Rain Drops** (`frequency3x`, mirrored bars from top + raindrop overlay)
   - **Frequency Bars** (`frequency4x`, 4-quadrant center-out)
   - **Circles** (up to 64 points + trail)
   - **Audio Geometry** (FFT-driven 3D-style point ring with links)
+  - **Painter** (3D graph of spectral peaks)
 - **Controls**
   - **Sensitivity** slider
   - **Hue** (global palette rotation)
@@ -90,7 +88,7 @@ audVis/
   - 128 bands from 30 Hz to 16 kHz, spaced by octave above ~200 Hz, measured in dB with a small treble lift
   - Auto-gain follows the loudest band, so quiet and loud sources both fill the canvas; silence stays flat
   - Smoothing is set in milliseconds, so motion doesn't depend on frame rate
-  - Outputs: `spectrum`, `smoothSpectrum` (0..255 per band), `wave`, `waveLeft`, `waveRight` (about -1..1), `bands` (low/mid/high), `beat` (beats, BPM)
+  - Outputs: `spectrum`, `smoothSpectrum` (0..255 per band), `bands` (low/mid/high), `beat` (beats, BPM)
   - `StyleEngine` (in `script.js`) turns bands and beats into a smooth **behavior profile**
   - Tuning values (`rangeDb`, `attackMs`, `releaseMs`, `tiltDbPerOctave`, ...) are at the top of `AudioEngine`
 - **Render loop**
@@ -102,10 +100,10 @@ audVis/
 - ✅ **Completed**
   - Microphone input
   - Desktop screen share with audio (when browser supports audio sharing)
-  - 9 visualization modes listed in the UI
+  - 7 visualization modes listed in the UI
   - Fullscreen mode with auto-hide controls
   - Preference save/load/reset (mode, sensitivity, hue)
-  - Performance-minded rendering (buffer reuse, fixed particle pool, mode-specific clearing/trails, FPS throttle)
+  - Performance-minded rendering (buffer reuse, FPS throttle)
 
 - ⚠️ **In-progress / partially implemented**
   - `demo.html` is maintained alongside `index.html`; if a mode is missing from either, treat that as a bug.
@@ -118,15 +116,13 @@ audVis/
 ## Performance Notes
 
 - **Known hotspots**
-  - **Particle Flow**: per-frame loop over ~60–140 particles (default 120) is fine, but the cost scales with resolution and fill rate.
   - **Bars + raindrops**: raindrop timers per bar + per-frame updates can add overhead on low-end devices.
   - **Multiple global event listeners**: fullscreen handlers add listeners on enter; cleanup happens on stop.
 - **Current mitigations in code**
   - `targetFPS = 45` throttling
   - Typed arrays + buffer reuse (no per-frame allocations in hot paths)
-  - Hard caps (e.g., circles limited to 64, particle pool clamped)
+  - Hard caps (e.g., circles limited to 64)
 - **Suggested next optimizations**
-  - Dynamically lower `particleFlowCount` / visual detail on small screens or when frame time exceeds budget
   - Consider devicePixelRatio-aware canvas scaling with a capped DPR (reduces fill-rate cost on high-DPI)
   - Ensure fullscreen event listeners are removed on exit (currently cleaned up on `stopVisualizer()`, but not on `exitFullscreen()` alone)
 
