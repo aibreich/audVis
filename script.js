@@ -1081,7 +1081,7 @@ class AudioVisualizer {
   }
 
   // Raindrop effect methods for Frequency 3x
-  createRaindrop(x, y, width, height, value) {
+  createRaindrop(x, y, width, height, value, color) {
     const motion = this.behavior ? this.behavior.motionSpeedMultiplier : 1;
     const raindrop = {
       x: x + width / 2, // Center of the bar
@@ -1091,7 +1091,7 @@ class AudioVisualizer {
       // Rhythm influences motion speed continuously (no pulses)
       speed: (1.5 + (value / 255) * 2.5) * motion,
       alpha: 0.8, // Initial opacity
-      value: value, // Store frequency value for color
+      color, // Same color as the bar it fell from
     };
     this.raindrops.push(raindrop);
   }
@@ -1116,13 +1116,10 @@ class AudioVisualizer {
   }
 
   drawRaindrops() {
+    const baseAlpha = this.ctx.globalAlpha;
     this.raindrops.forEach((raindrop) => {
-      // Color based on frequency value (same as bars)
-      const hue = this.getHue(raindrop.value);
-      const saturation = 70;
-      const lightness = 50;
-
-      this.ctx.fillStyle = `hsla(${hue}, ${saturation}%, ${lightness}%, ${raindrop.alpha})`;
+      this.ctx.fillStyle = raindrop.color;
+      this.ctx.globalAlpha = baseAlpha * raindrop.alpha;
 
       // Draw raindrop as a rounded rectangle
       const radius = Math.max(1, raindrop.width * 0.3);
@@ -1150,6 +1147,7 @@ class AudioVisualizer {
       this.ctx.closePath();
       this.ctx.fill();
     });
+    this.ctx.globalAlpha = baseAlpha;
   }
 
   drawCircular() {
@@ -1193,10 +1191,21 @@ class AudioVisualizer {
     return h < 0 ? h + 360 : h;
   }
 
+  /**
+   * Color from a bar's place in the spectrum, so neighbours blend but bass, mids
+   * and treble never match. Louder bars are brighter and lean slightly onward in
+   * hue. The sweep stops short of a full circle so the two ends stay different.
+   */
+  getPitchColor(position, level) {
+    const loud = clamp01(level);
+    const hue = this.getHue(position * 290, loud * 25);
+    return `hsl(${hue}, ${75 + loud * 20}%, ${34 + loud * 30}%)`;
+  }
+
   // Draw a single rounded bar with flat color (rounded top only)
-  drawRoundedBarFlat(x, y, width, height, value, radius) {
+  drawRoundedBarFlat(x, y, width, height, color, radius) {
     const ctx = this.ctx;
-    ctx.fillStyle = `hsl(${this.getHue(value)}, 70%, 50%)`;
+    ctx.fillStyle = color;
     const w = width;
     const h = height;
     const r = Math.min(radius, w / 2, h / 2);
@@ -1254,6 +1263,9 @@ class AudioVisualizer {
     for (let i = 0; i < totalBars; i++) {
       const value = data[i] * responseScale;
       const height = (value / 255) * barHeight;
+      const color = config.colorByPitch
+        ? this.getPitchColor(i / (totalBars - 1), value / 255)
+        : `hsl(${this.getHue(value)}, 70%, 50%)`;
 
       if (config.layout === "mirrored") {
         const y = config.origin === "top" ? 0 : h - height;
@@ -1263,14 +1275,14 @@ class AudioVisualizer {
         const xLeft =
           centerX - (i + 1) * perSpacing + (perSpacing - barWidth) / 2;
 
-        this.drawRoundedBarFlat(xRight, y, barWidth, height, value, radius);
-        this.drawRoundedBarFlat(xLeft, y, barWidth, height, value, radius);
+        this.drawRoundedBarFlat(xRight, y, barWidth, height, color, radius);
+        this.drawRoundedBarFlat(xLeft, y, barWidth, height, color, radius);
 
         if (config.enableRaindrops && height > 15) {
           if (!this.barRaindropTimers[i]) this.barRaindropTimers[i] = 0;
           if (now - this.barRaindropTimers[i] > this.raindropInterval) {
-            this.createRaindrop(xRight, y, barWidth, height, value);
-            this.createRaindrop(xLeft, y, barWidth, height, value);
+            this.createRaindrop(xRight, y, barWidth, height, value, color);
+            this.createRaindrop(xLeft, y, barWidth, height, value, color);
             this.barRaindropTimers[i] = now;
           }
         }
@@ -1304,14 +1316,14 @@ class AudioVisualizer {
         const yTop = centerY - height;
         const yBottom = centerY - 0.5;
 
-        this.drawRoundedBarFlat(xRight, yTop, barWidth, height, value, radius);
-        this.drawRoundedBarFlat(xLeft, yTop, barWidth, height, value, radius);
+        this.drawRoundedBarFlat(xRight, yTop, barWidth, height, color, radius);
+        this.drawRoundedBarFlat(xLeft, yTop, barWidth, height, color, radius);
         this.drawRoundedBarFlat(
           xRight,
           yBottom,
           barWidth,
           height,
-          value,
+          color,
           radius,
         );
         this.drawRoundedBarFlat(
@@ -1319,7 +1331,7 @@ class AudioVisualizer {
           yBottom,
           barWidth,
           height,
-          value,
+          color,
           radius,
         );
       }
@@ -1350,6 +1362,7 @@ class AudioVisualizer {
       origin: "top",
       barHeightScale: 0.35 * 0.6,
       enableRaindrops: true,
+      colorByPitch: true,
       lockX: true,
     });
   }
