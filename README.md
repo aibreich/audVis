@@ -8,6 +8,7 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
 - **Audio input modes**
   - **Microphone** (`getUserMedia`, with voice-call processing turned off)
   - **Tab / system audio (desktop)** (`getDisplayMedia`). Chrome and Edge only: tab audio everywhere, full system audio on Windows and ChromeOS
+  - **Chrome / Edge extension (desktop)**: listens to a music tab or installed app window with no sharing prompt or "Sharing..." bar
   - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
   - **Circular**
@@ -43,6 +44,27 @@ npx serve .
 
 - **Option B**: open `index.html` directly in a browser (works in many browsers, but permissions can be stricter depending on browser settings).
 
+## Chrome / Edge extension
+
+Visualizes a tab, or an installed web app such as YouTube Music, without the sharing prompt and bar. Needs desktop Chrome or Edge 116 or newer.
+
+**Install**
+
+1. Get this project onto your computer (`git pull`, or download the ZIP and unzip it).
+2. Open `chrome://extensions` (`edge://extensions` in Edge) and turn on **Developer mode**.
+3. Click **Load unpacked** and choose this project's folder, the one with `manifest.json` in it.
+
+An installed app only sees extensions from the browser and profile it was installed from. Don't move or delete the folder afterwards.
+
+**Use**
+
+1. Play music in the YouTube Music app or tab.
+2. In that window, click the puzzle-piece icon and then **Audio Visualizer**, or press **Alt+Shift+V** (Option+Shift+V on a Mac).
+
+The visualizer opens in its own window. **Pause** and closing the window stop the visuals, not the music. To switch to another tab, do step 2 there. For true fullscreen, click ⛶ and press **F11** (Ctrl+Cmd+F on a Mac). The shortcut can be changed at `chrome://extensions/shortcuts`.
+
+**After a code change**: click the reload arrow on the extension's card, close the visualizer, then open it again.
+
 ## Usage
 
 - **Start microphone**
@@ -70,6 +92,8 @@ audVis/
 ├─ audio-engine.js       # Audio capture + analysis (no drawing)
 ├─ script.js             # Render loop, all visual modes, UI
 ├─ styles.css            # Material-inspired dark UI + fullscreen overlay behavior
+├─ manifest.json         # Makes this folder loadable as a Chrome / Edge extension
+├─ extension/            # Extension background script + icons
 ├─ demo.html             # Static usage/demo page (no app logic)
 └─ README.md             # Project documentation
 ```
@@ -81,6 +105,7 @@ audVis/
   - Fullscreen mode is a **CSS-driven layout** (`.fullscreen-mode`, `.show-ui`) with JS controlling visibility timing
 - **Audio input** (`AudioCapture` in `audio-engine.js`)
   - `openMicrophone()` and `openSystemAudio()` return a stream; `AudioVisualizer.startAudio()` handles both the same way
+  - `openExtensionTab()` is the extension's source. Browsers mute a tab while it is captured this way, so the engine plays the sound on (`playThrough`)
   - A share without an audio track is rejected with a message instead of running silently
 - **Processing** (`AudioEngine` in `audio-engine.js`)
   - Two FFTs run together: a long one (~85 ms) separates bass notes, a short one (~21 ms) keeps treble hits tight
