@@ -1033,21 +1033,6 @@ input[type="range"]::-moz-range-thumb {
   }
 }
 
-/* Mobile audio mode indicator */
-.mobile-audio-mode {
-  border-color: rgba(255, 170, 77, 0.65) !important;
-  position: relative;
-}
-
-.mobile-audio-mode::after {
-  content: "📱";
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 1.2rem;
-}
-
 /* Mobile-specific button adjustments */
 @media (max-width: 768px) {
   .btn.screen-share {

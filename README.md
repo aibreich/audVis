@@ -4,21 +4,19 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
 
 ## Features
 
-- **Real-time audio visualization** via `AnalyserNode` (FFT \(= 256\))
+- **Real-time audio visualization** with a dual-resolution FFT, octave-spaced bands, auto-gain and tempo tracking
 - **Audio input modes**
-  - **Microphone** (`getUserMedia`)
-  - **Screen share / system audio (desktop)** (`getDisplayMedia({ audio: true })`)
-  - **Mobile “system audio” fallback path**: multiple capture strategies with final fallback to enhanced/basic microphone capture
+  - **Microphone** (`getUserMedia`, with voice-call processing turned off)
+  - **Tab / system audio (desktop)** (`getDisplayMedia`). Chrome and Edge only: tab audio everywhere, full system audio on Windows and ChromeOS
+  - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
-  - **Waveform**
   - **Circular**
-  - **Lissajous** (oscilloscope-style curve with subtle trails)
-  - **Particle Flow** (fixed particle pool; energy-driven swirl/outflow)
   - **Frequency 2x** (mirrored bars from bottom)
   - **Rain Drops** (`frequency3x`, mirrored bars from top + raindrop overlay)
   - **Frequency Bars** (`frequency4x`, 4-quadrant center-out)
   - **Circles** (up to 64 points + trail)
   - **Audio Geometry** (FFT-driven 3D-style point ring with links)
+  - **Painter** (3D graph of spectral peaks)
 - **Controls**
   - **Sensitivity** slider
   - **Hue** (global palette rotation)
@@ -69,10 +67,10 @@ npx serve .
 ```text
 audVis/
 ├─ index.html            # Main app shell (controls + canvas)
-├─ script.js             # Audio capture, analysis, render loop, all visual modes
+├─ audio-engine.js       # Audio capture + analysis (no drawing)
+├─ script.js             # Render loop, all visual modes, UI
 ├─ styles.css            # Material-inspired dark UI + fullscreen overlay behavior
 ├─ demo.html             # Static usage/demo page (no app logic)
-├─ streaming-service.js  # Streaming platform detection + demo oscillator stream (currently not integrated)
 └─ README.md             # Project documentation
 ```
 
@@ -81,60 +79,53 @@ audVis/
 - **UI (HTML/CSS)**
   - Controls in `index.html` are bound in `AudioVisualizer.setupEventListeners()`
   - Fullscreen mode is a **CSS-driven layout** (`.fullscreen-mode`, `.show-ui`) with JS controlling visibility timing
-- **Audio input**
-  - **Mic**: `startMicrophone()` → `getUserMedia({ audio: true })` → `MediaStreamAudioSourceNode`
-  - **Desktop screen/system audio**: `startScreenShare()` → `getDisplayMedia({ video: true, audio: true })`
-  - **Mobile path**: `startScreenShare()` attempts multiple strategies; ultimately falls back to microphone capture if true system audio is not possible
-- **Processing**
-  - `AnalyserNode` feeds:
-    - `frequencyData` (`getByteFrequencyData`)
-    - `dataArray` (`getByteTimeDomainData`)
-  - `applyHighEndBoost()` builds a boosted spectrum buffer (reused per frame)
-  - `RhythmTracker` + `AdaptiveEnergyNormalizer` + `StyleEngine` derive a smooth **behavior profile** (energy bands, beat envelope, motion/detail knobs)
+- **Audio input** (`AudioCapture` in `audio-engine.js`)
+  - `openMicrophone()` and `openSystemAudio()` return a stream; `AudioVisualizer.startAudio()` handles both the same way
+  - A share without an audio track is rejected with a message instead of running silently
+- **Processing** (`AudioEngine` in `audio-engine.js`)
+  - Two FFTs run together: a long one (~85 ms) separates bass notes, a short one (~21 ms) keeps treble hits tight
+  - 128 bands from 30 Hz to 16 kHz, spaced by octave above ~200 Hz, measured in dB with a small treble lift
+  - Auto-gain follows the loudest band, so quiet and loud sources both fill the canvas; silence stays flat
+  - Smoothing is set in milliseconds, so motion doesn't depend on frame rate
+  - Outputs: `spectrum`, `smoothSpectrum` (0..255 per band), `bands` (low/mid/high), `beat` (beats, BPM)
+  - `StyleEngine` (in `script.js`) turns bands and beats into a smooth **behavior profile**
+  - Tuning values (`rangeDb`, `attackMs`, `releaseMs`, `tiltDbPerOctave`, ...) are at the top of `AudioEngine`
 - **Render loop**
   - `startVisualization()` runs `requestAnimationFrame` with an explicit **FPS throttle** (`targetFPS = 45`)
-  - Each frame: sample analyser → update energy/rhythm/style → smooth spectrum → `draw()` dispatches to the current mode renderer
+  - Audio is analysed on every display frame; drawn frames then update style → `draw()` dispatches to the current mode renderer
 
 ## Feature Inventory (audit)
 
 - ✅ **Completed**
   - Microphone input
   - Desktop screen share with audio (when browser supports audio sharing)
-  - Mobile “best effort” audio capture flow + UI indicator (`mobile-audio-mode`)
-  - 9 visualization modes listed in the UI
+  - 7 visualization modes listed in the UI
   - Fullscreen mode with auto-hide controls
   - Preference save/load/reset (mode, sensitivity, hue)
-  - Performance-minded rendering (buffer reuse, fixed particle pool, mode-specific clearing/trails, FPS throttle)
+  - Performance-minded rendering (buffer reuse, FPS throttle)
 
 - ⚠️ **In-progress / partially implemented**
-  - “System audio capture” strategies on mobile/desktop beyond `getDisplayMedia` include multiple experimental methods (constraints tricks, MediaRecorder approach, etc.). Some branches are best-effort and environment-dependent.
   - `demo.html` is maintained alongside `index.html`; if a mode is missing from either, treat that as a bug.
 
 - ❌ **Planned / scaffolded but not integrated**
-  - **Streaming URL support** (YouTube/Spotify/Apple Music): implemented as `streaming-service.js` (platform detection + demo oscillator stream), but **not imported/used** by `index.html`/`script.js`.
   - **Audio file upload**: no UI control and no implementation path in `script.js` currently.
-  - **Volume control UI**: `gainNode` exists in some paths (often muted), but there is **no slider** wired in the UI.
   - **Preferences import/export UI**: `exportPreferences()` / `importPreferences()` exist in `script.js`, but no UI elements call them.
 
 ## Performance Notes
 
 - **Known hotspots**
-  - **Particle Flow**: per-frame loop over ~60–140 particles (default 120) is fine, but the cost scales with resolution and fill rate.
   - **Bars + raindrops**: raindrop timers per bar + per-frame updates can add overhead on low-end devices.
   - **Multiple global event listeners**: fullscreen handlers add listeners on enter; cleanup happens on stop.
 - **Current mitigations in code**
   - `targetFPS = 45` throttling
   - Typed arrays + buffer reuse (no per-frame allocations in hot paths)
-  - Hard caps (e.g., circles limited to 64, particle pool clamped)
+  - Hard caps (e.g., circles limited to 64)
 - **Suggested next optimizations**
-  - Dynamically lower `particleFlowCount` / visual detail on small screens or when frame time exceeds budget
   - Consider devicePixelRatio-aware canvas scaling with a capped DPR (reduces fill-rate cost on high-DPI)
   - Ensure fullscreen event listeners are removed on exit (currently cleaned up on `stopVisualizer()`, but not on `exitFullscreen()` alone)
 
 ## Roadmap
 
-- **Streaming support integration**
-  - Wire `streaming-service.js` into the app and add a URL input + start/stop controls
 - **UI improvements**
   - Tighten `demo.html` to reflect the live feature set
   - Optional: formalize the Material-inspired dark theme (tokens already exist in `styles.css`)
