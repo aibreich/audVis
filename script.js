@@ -1138,9 +1138,15 @@ class AudioVisualizer {
       const [length] = LyricsStage.SAMPLE.at(-1);
       this._sampleTime = ((this._sampleTime ?? 0) + this.frameMs / 1000) % length;
     }
+    // Words make room for the controls while those are showing
+    const dock = document.body.classList.contains("idle")
+      ? 0
+      : document.getElementById("dock").offsetHeight;
+    this._dockSpace ??= dock;
+    this._dockSpace += (dock - this._dockSpace) * (1 - Math.exp(-this.frameMs / 200));
     this.lyrics.draw(
       this.ctx,
-      this.view,
+      { ...this.view, bottom: this._dockSpace },
       this.preview
         ? this._sampleTime
         : this.lyricsFeed.time - this.audio.outputDelay,

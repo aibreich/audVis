@@ -12,7 +12,7 @@ class LyricsFeed {
     this._onStatus = onStatus;
     this._found = new Map(); // song -> promise of { lines, source }
     this._clock = { time: 0, at: 0, rate: 0 };
-    this._shift = 0;
+    this._shifts = [];
   }
 
   /** Position in the song (or since the page opened, for heard words). */
@@ -30,12 +30,18 @@ class LyricsFeed {
   _position({ time, playerTime }) {
     if (!Number.isFinite(playerTime)) return time;
     const shift = playerTime - time;
-    if (Math.abs(shift) < 1.5) this._shift = 0;
-    // A late clock only ever reads low, so the highest reading is the truest
-    else if (Math.abs(shift - this._shift) < 1.5) {
-      this._shift = Math.max(this._shift, shift);
-    } else this._shift = shift;
-    return time + this._shift;
+    const shifts = this._shifts;
+    if (Math.abs(shift) < 1.5) shifts.length = 0;
+    else {
+      if (shifts.length && Math.abs(shift - shifts.at(-1)) > 1.5) shifts.length = 0;
+      shifts.push(shift);
+      if (shifts.length > 40) shifts.shift(); // the last 12 seconds
+    }
+    if (!shifts.length) return time;
+    // A late clock reads low, so the truth is near the highest readings. Not
+    // the very highest: one odd reading as songs change would stay for good.
+    const sorted = [...shifts].sort((a, b) => a - b);
+    return time + sorted[Math.max(0, sorted.length - 3)];
   }
 
   /** @param {{tabId: number|null, track: MediaStreamTrack}} source */
@@ -71,13 +77,22 @@ class LyricsFeed {
   }
 
   _sync(playing) {
-    const song = `${playing.title}\n${playing.artist}`;
-    const changed = song !== this._song;
-    if (changed) {
-      this._song = song;
+    // The title often changes before the length does, and the wrong length
+    // finds the wrong lyrics, so look the song up once both have settled
+    const last = this._song;
+    const same =
+      last?.title === playing.title &&
+      last.artist === playing.artist &&
+      !(Math.abs(last.duration - playing.duration) > 2);
+    if (!same) {
+      this._song = playing;
+      this._loading = false;
+      this._shifts = [];
       this._stopListening();
       this.stage.setLines([]);
-      this._load(song, playing);
+    } else if (!this._loading) {
+      this._loading = true;
+      this._load(last, playing);
     }
     if (this._heard) return;
     // Date.now() is shared between tabs, so the trip here adds no delay
@@ -89,17 +104,19 @@ class LyricsFeed {
   }
 
   async _load(song, playing) {
-    const name = `${playing.title} · ${playing.artist}`;
+    const { title, artist, duration } = playing;
+    const key = `${title}\n${artist}\n${Math.round(duration)}`;
+    const name = `${title} · ${artist}`;
     this._onStatus(`Finding lyrics for ${name}`);
-    if (!this._found.has(song)) this._found.set(song, SongLyrics.find(playing));
+    if (!this._found.has(key)) this._found.set(key, SongLyrics.find(playing));
     let lines = [];
     let source = "";
     let failed = false;
     try {
-      ({ lines, source } = await this._found.get(song));
+      ({ lines, source } = await this._found.get(key));
     } catch (error) {
       console.warn("Lyrics lookup failed:", error);
-      this._found.delete(song); // try again next time it plays
+      this._found.delete(key); // try again next time it plays
       failed = true;
     }
     if (!this._open || song !== this._song) return;

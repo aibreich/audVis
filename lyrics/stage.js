@@ -1,8 +1,7 @@
 /**
  * Lyrics mode. Every line is a poster standing somewhere in a 3D space, and a
- * camera travels from one to the next. Words appear as they are sung, and a
- * held note stretches its word. How much a word is stressed decides its size,
- * its weight, and how the camera moves.
+ * camera travels from one to the next. Words appear as they are sung. How much
+ * a word is stressed decides its size, its weight, and how the camera moves.
  *
  * A new poster is joined to an edge of the last one like a page of a folding
  * screen. Seen from in front, two joined pages can't cover each other, whatever
@@ -22,8 +21,8 @@ class LyricsStage {
     [6.0, "with the pressure in my brain"],
     [8.2, "Every little window"],
     [9.8, "got a story and a stain"],
-    [11.8, "Heavy metal medals on a RENTAL chain", 1.8], // held for 1.8 s
-    [16.2, ""],
+    [11.8, "Heavy metal medals on a RENTAL chain"],
+    [14.8, ""],
   ];
 
   constructor(palette) {
@@ -70,9 +69,8 @@ class LyricsStage {
 
   static sampleLines() {
     const rows = LyricsStage.SAMPLE;
-    return rows.slice(0, -1).map(([start, text, held = 0], i) => {
-      const words = spreadWords(text, start, rows[i + 1][0] - held);
-      words.at(-1).end += held;
+    return rows.slice(0, -1).map(([start, text], i) => {
+      const words = spreadWords(text, start, rows[i + 1][0]);
       return { start, end: words.at(-1).end, words };
     });
   }
@@ -138,7 +136,7 @@ class LyricsStage {
   }
 
   /** Measures a word at 100px and keeps each letter's offset (with kerning). */
-  _measure(ctx, line, word) {
+  _measure(ctx, word) {
     const { stress } = word;
     const text = word.text.toUpperCase();
     const font = this._font(stress);
@@ -151,85 +149,13 @@ class LyricsStage {
       const width = ctx.measureText(letter).width;
       const x = ctx.measureText(before + letter).width - width;
       before += letter;
-      return { letter, x, width, from: word.start };
+      return { letter, x, half: width / 2 };
     });
-    const natural = ctx.measureText(text).width;
-    const timed = !this.live && !line.byLine && !word.guessed;
-    const hold = timed ? this._timeLetters(word, glyphs) : null;
-    // Room for the stretched word is kept free from the start
-    const width = natural + (hold ? hold.extra : 0);
-    return { word, font, glyphs, width, stress, hold };
-  }
-
-  /**
-   * Sets when each letter is sung, and finds the vowel that carries a held
-   * note. @returns {{index, from, to, extra}|null} extra: its added width
-   */
-  _timeLetters(word, glyphs) {
-    const total = Array.from(word.text).length;
-    const syllables = countSyllables(word.text);
-    const usual = 0.24; // seconds a syllable takes when it isn't held
-    let parts = word.parts?.length > 1 ? word.parts : null;
-    if (!parts) {
-      const length = word.end - word.start;
-      const spare = length - syllables * usual;
-      parts = [{ letters: total, start: word.start, end: word.end }];
-      // Only the word is timed: a long one is nearly always held at its end
-      if (syllables > 1 && spare > 0.5) {
-        const vowels = [...word.text.toLowerCase().replace(/e\b/, "").matchAll(/[aeiouy]+/g)];
-        const head = vowels.at(-1)?.index ?? 0;
-        const turn = word.start + (syllables - 1) * usual;
-        if (head > 0) {
-          parts = [
-            { letters: head, start: word.start, end: turn },
-            { letters: total - head, start: turn, end: word.end },
-          ];
-        }
-      }
-    }
-
-    let hold = null;
-    let done = 0;
-    for (const part of parts) {
-      const first = Math.round((done / total) * glyphs.length);
-      done += part.letters;
-      const last = Math.round((done / total) * glyphs.length);
-      const own = glyphs.slice(first, last);
-      if (!own.length) continue;
-      const length = part.end - part.start;
-      const held = length - usual;
-      const text = own.map((g) => g.letter).join("");
-      const at = held > 0.5 ? LyricsStage._heldVowel(text) : -1;
-      own.forEach((glyph, i) => {
-        const pace = at < 0 ? length : usual;
-        glyph.from = part.start + (pace * i) / own.length;
-        // What follows the held vowel is only sung as the note ends
-        if (at >= 0 && i > at) glyph.from = Math.max(glyph.from, part.end - 0.12);
-      });
-      if (at >= 0 && (!hold || held > hold.to - hold.from)) {
-        let times = Math.min(2.6, held * 1.1);
-        // Letters that are repeated need room for whole ones
-        if (!LyricsStage._stretches(own[at].letter)) times = Math.ceil(times);
-        const extra = own[at].width * times;
-        hold = { index: first + at, from: own[at].from + 0.12, to: part.end - 0.08, extra };
-      }
-    }
-    return hold;
-  }
-
-  static _stretches(letter) {
-    return /[AEOU]/.test(letter.normalize("NFD"));
-  }
-
-  /** The letter a singer would hold: a vowel, but not a silent final E. */
-  static _heldVowel(text) {
-    const plain = text.normalize("NFD").replace(/\p{M}/gu, "");
-    const spoken = plain.replace(/([AEIOUY][^AEIOUY]+)E(?=[^\p{L}]*$)/u, "$1 ");
-    const group = [...spoken.matchAll(/[AEIOUY]+/g)].at(-1);
-    if (!group) return -1;
-    // Round and open letters stretch best
-    const best = group[0].search(/[AEOU]/);
-    return group.index + Math.max(0, best);
+    // The ink itself: accents reach above the capitals, commas below the line
+    const ink = ctx.measureText(text);
+    const above = Math.max(70, ink.actualBoundingBoxAscent);
+    const below = Math.max(0, ink.actualBoundingBoxDescent);
+    return { word, font, glyphs, width: ink.width, above, below, stress };
   }
 
   /** Splits a line into rows that each fill the poster's width. */
@@ -237,9 +163,13 @@ class LyricsStage {
     const W = LyricsStage.WIDTH;
     const space = 32;
     const hero = line.words[line.hero];
-    const items = line.words.map((w) => this._measure(ctx, line, w));
+    const items = line.words.map((w) => this._measure(ctx, w));
     const widthOf = (row) =>
       row.reduce((sum, it) => sum + it.width + space, -space);
+
+    const gap = 10; // between rows
+    const highest = (row) => Math.max(...row.map((it) => it.above));
+    const lowest = (row) => Math.max(...row.map((it) => it.below));
 
     let best = null;
     const total = widthOf(items);
@@ -254,7 +184,9 @@ class LyricsStage {
         else row.push(item);
       }
       const sizes = rows.map((r) => Math.min(W / widthOf(r), W * 0.0042));
-      const height = sizes.reduce((sum, s) => sum + s * 80, 0);
+      const height = sizes.reduce(
+        (sum, s, r) => sum + s * (highest(rows[r]) + lowest(rows[r]) + gap), 0,
+      );
       // Prefer another shape to a row too small to read
       const small = Math.max(0, Math.log(1.05 / Math.min(...sizes)));
       const miss = Math.abs(Math.log(height / W / aspect)) + small * 1.6;
@@ -266,7 +198,7 @@ class LyricsStage {
     best.rows.forEach((row, r) => {
       const size = best.sizes[r];
       let x = (-widthOf(row) * size) / 2;
-      const baseline = y + size * 72;
+      const baseline = y + size * (gap / 2 + highest(row));
       for (const item of row) {
         placed.push({
           ...item,
@@ -274,12 +206,11 @@ class LyricsStage {
           x,
           y: baseline,
           midX: x + (item.width * size) / 2,
-          half: (item.width * size) / 2,
           midY: baseline - size * 35,
         });
         x += (item.width + space) * size;
       }
-      y += size * 80;
+      y += size * (highest(row) + lowest(row) + gap);
     });
     const width = Math.max(...best.rows.map((row, r) => widthOf(row) * best.sizes[r]));
     return { placed, width, height: best.height };
@@ -362,7 +293,7 @@ class LyricsStage {
   }
 
   /**
-   * @param {object} view {width, height} in CSS pixels
+   * @param {object} view {width, height, bottom} in CSS pixels; the bottom is covered
    * @param {number} time position in the song, in seconds
    * @param {object} sound {loudness 0..1, beat 0..1, hue in degrees}
    */
@@ -376,12 +307,21 @@ class LyricsStage {
       if (l.start - lead > now) break;
       line = l;
     }
+    // The clock is corrected by a few ms now and then; that is no rewind
+    const { current } = this;
+    if (current && line !== current.line && now > current.line.start - lead - 0.4) {
+      if (!line || line.start < current.line.start) line = current.line;
+    }
     if (!line && this.posters.length) {
       this.posters = []; // rewound to before the first line
       this.current = null;
     }
-    const { current } = this;
-    if (line && line !== current?.line) {
+    if (line && Math.abs(now - (this._lastNow ?? now)) > 1.5) {
+      this.posters = []; // skipped to another place: start a new wall there
+      if (line !== current?.line) this.camera = null;
+    }
+    this._lastNow = now;
+    if (line && (line !== current?.line || !this.posters.length)) {
       this.current = this._place(ctx, line, view);
     } else if (
       current &&
@@ -404,7 +344,7 @@ class LyricsStage {
     // Half of the view that may be filled, per unit of distance
     const slopes = [
       (view.width * 0.44) / this.focal,
-      (view.height * 0.4) / this.focal,
+      ((view.height - (view.bottom ?? 0)) * 0.4) / this.focal,
     ];
     const reach = [-Infinity, -Infinity, -Infinity, -Infinity];
     for (const poster of posters) {
@@ -487,7 +427,7 @@ class LyricsStage {
     this.eye = [camera.x, camera.y, camera.z];
     // Camera axes in world space; projecting is a dot product with each
     this.axes = LyricsStage._axes(camera);
-    this.centre = [view.width / 2, view.height / 2];
+    this.centre = [view.width / 2, (view.height - (view.bottom ?? 0)) / 2];
     this.kick = 1 + sound.beat * 0.012;
   }
 
@@ -513,54 +453,37 @@ class LyricsStage {
     const dimmest = Math.max(0.02, this.palette.minAlpha);
 
     for (const item of poster.placed) {
-      const { word, hold } = item;
+      const { word } = item;
       // A word is noticed a moment after it starts to appear
-      const age = now - word.start + 0.05;
+      const age = now - word.start + 0.08;
       if (age < 0) continue;
-      const arrive = 1 - (1 - clamp01(age / 0.18)) ** 3;
+      const arrive = 1 - (1 - clamp01(age / 0.15)) ** 3;
       const singing = now < word.end + 0.08;
       const rhymes = highlight && word.rhyme >= 0;
       let glow = rhymes ? Math.max(0, 1 - age / 0.7) : 0;
       if (rhymes) glow = Math.max(glow, this._echo(word, now));
-      if (hold && now > hold.from && singing) glow = Math.max(glow, 0.5);
 
       const level = poster.light * arrive *
         (singing ? 1 : rhymes ? 0.85 + 0.15 * glow : 0.65 + item.stress * 0.35);
-      // Dark colors instead of see-through ones, so pieces of a letter can meet
-      const paint = (share) => {
-        const lit = Math.min(1, level * share);
-        return rhymes
-          ? this.palette.hsl(sound.hue + word.rhyme * 137.5, 0.95, 0.55 * lit)
-          : this.palette.rgb(...[255, 255, 255].map((v) => Math.round(v * lit)));
-      };
       if (level < dimmest) continue;
+      ctx.fillStyle = ctx.shadowColor = rhymes
+        ? this.palette.hsl(sound.hue + word.rhyme * 137.5, 0.95, 0.55, level)
+        : this.palette.rgb(255, 255, 255, level);
+      ctx.shadowBlur = glow > 0.05 ? glow * 34 : 0;
       ctx.font = item.font;
 
       // Words grow into the room kept for them, stressed ones from further back
       const grow =
         (1 - (1 - arrive) * (0.2 + 0.4 * item.stress)) *
-        (singing && !hold ? 1 + sound.beat * 0.025 * (0.5 + item.stress) : 1);
-      const held = hold ? clamp01((now - hold.from) / (hold.to - hold.from)) : 0;
-      const extra = hold ? hold.extra * held : 0;
-      const wide = item.half * 2 - (hold ? (hold.extra - extra) * item.size : 0);
-      const middle = item.x + wide / 2;
+        (singing ? 1 + sound.beat * 0.025 * (0.5 + item.stress) : 1);
       const s = item.size * grow;
-
-      item.glyphs.forEach(({ letter, x, width, from }, i) => {
-        // Letters still to be sung wait in the dark
-        ctx.fillStyle = ctx.shadowColor = paint(
-          0.38 + 0.62 * clamp01((now + 0.05 - from) / 0.1),
-        );
-        ctx.shadowBlur = glow > 0.05 ? glow * 34 : 0;
-        const slide = hold && i > hold.index ? extra : 0;
-        const left = middle + (item.x + (x + slide) * item.size - middle) * grow;
-        const top = item.midY + (item.y - item.midY) * grow;
-        if (hold && i === hold.index && extra > 0.5) {
-          this._drawStretched(ctx, base, poster, letter, width, extra, left, top, s);
-        } else if (this._flatten(ctx, base, poster, left + (width / 2) * s, top - 35 * s, s, s)) {
-          ctx.fillText(letter, -width / 2, 35);
+      const top = item.midY + (item.y - item.midY) * grow;
+      for (const { letter, x, half } of item.glyphs) {
+        const left = item.midX + (item.x + x * item.size - item.midX) * grow;
+        if (this._flatten(ctx, base, poster, left + half * s, top - 35 * s, s)) {
+          ctx.fillText(letter, -half, 35);
         }
-      });
+      }
     }
     ctx.shadowBlur = 0;
     ctx.setTransform(base);
@@ -570,7 +493,7 @@ class LyricsStage {
    * Points the canvas at one spot of a poster, flattening the perspective
    * around it. @returns {boolean} false when the spot is behind the camera
    */
-  _flatten(ctx, base, poster, x, y, scaleX, scaleY) {
+  _flatten(ctx, base, poster, x, y, scale) {
     const across = this._toCamera(LyricsStage._turn(poster, 1, 0, 0), false);
     const down = this._toCamera(LyricsStage._turn(poster, 0, 1, 0), false);
     const v = LyricsStage._turn(poster, x, y, 0);
@@ -579,63 +502,14 @@ class LyricsStage {
     const f = (this.focal * this.kick) / c[2];
     ctx.setTransform(base);
     ctx.transform(
-      f * (across[0] - (c[0] / c[2]) * across[2]) * scaleX,
-      f * (across[1] - (c[1] / c[2]) * across[2]) * scaleX,
-      f * (down[0] - (c[0] / c[2]) * down[2]) * scaleY,
-      f * (down[1] - (c[1] / c[2]) * down[2]) * scaleY,
+      f * (across[0] - (c[0] / c[2]) * across[2]) * scale,
+      f * (across[1] - (c[1] / c[2]) * across[2]) * scale,
+      f * (down[0] - (c[0] / c[2]) * down[2]) * scale,
+      f * (down[1] - (c[1] / c[2]) * down[2]) * scale,
       this.centre[0] + c[0] * f,
       this.centre[1] + c[1] * f,
     );
     return true;
-  }
-
-  _distance(poster, x, y) {
-    const v = LyricsStage._turn(poster, x, y, 0);
-    return Math.max(60, this._toCamera([poster.x + v[0], poster.y + v[1], poster.z + v[2]])[2]);
-  }
-
-  /**
-   * A held letter. Round and open ones are cut in half and drawn out in the
-   * middle, so their strokes keep their weight; others (I, Y) are repeated.
-   */
-  _drawStretched(ctx, base, poster, letter, width, extra, left, top, s) {
-    const y = top - 35 * s;
-    ctx.shadowBlur = 0; // shadows would show where the pieces meet
-    if (!LyricsStage._stretches(letter)) {
-      const copies = extra / width;
-      for (let i = 0; i <= copies + 0.01; i++) {
-        if (this._flatten(ctx, base, poster, left + (i + 0.5) * width * s, y, s, s)) {
-          ctx.fillText(letter, -width / 2, 35);
-        }
-      }
-      return;
-    }
-    const half = width / 2;
-    const slice = 0.2; // of the letter's middle, drawn out
-    // [from, to] in the letter, then where on the poster and how wide
-    const pieces = [[-200, half - slice / 2, left + half * s, s]];
-    // Short ones, so that the edges follow the perspective smoothly
-    const pixels = (extra * s * this.focal) / this._distance(poster, left, y);
-    const count = clamp(Math.ceil(pixels / 9), 2, 40);
-    const step = (extra + slice) / count;
-    for (let i = 0; i < count; i++) {
-      pieces.push([
-        half - slice / 2, half + slice / 2,
-        left + (half - slice / 2 + (i + 0.5) * step) * s, (s * step) / slice,
-      ]);
-    }
-    pieces.push([half + slice / 2, width + 200, left + (half + extra) * s, s]);
-    for (const [from, to, x, scaleX] of pieces) {
-      ctx.save();
-      if (this._flatten(ctx, base, poster, x, y, scaleX, s)) {
-        const lap = 0.3 / Math.max(0.05, Math.abs(ctx.getTransform().a));
-        ctx.beginPath();
-        ctx.rect(from - half - lap, -200, to - from + lap * 2, 400);
-        ctx.clip();
-        ctx.fillText(letter, -half, 35);
-      }
-      ctx.restore();
-    }
   }
 
   /** Lights a word up again when a later word lands that rhymes with it. */

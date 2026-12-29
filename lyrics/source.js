@@ -3,8 +3,7 @@
  *
  *   line: { start, end, words: [{ text, start, end }] }   (seconds)
  *
- * A word can also have `parts` ([{ letters, start, end }], its syllables), or
- * `guessed` when its end is unknown.
+ * A word is marked `guessed` when its end is unknown.
  *
  * Most synced lyrics only say when a line starts. Those lines are marked
  * `byLine`, and their words arrive together instead of at guessed moments.
@@ -59,11 +58,10 @@ function joinSyllables(pieces) {
       open = false;
       continue;
     }
-    if (!open || /^\s/.test(text)) words.push({ text: "", start, end, parts: [] });
+    if (!open || /^\s/.test(text)) words.push({ text: "", start, end });
     const word = words.at(-1);
     word.text += bare;
     word.end = end;
-    word.parts.push({ letters: Array.from(bare).length, start, end });
     open = !/\s$/.test(text);
   }
   return words.filter((w) => Number.isFinite(w.start) && w.end >= w.start);
@@ -189,13 +187,20 @@ class SongLyrics {
 
   /** Better Lyrics is free to read for every song it already has. */
   static async _askBetterLyrics({ title, artist, album, duration }) {
-    const answer = await SongLyrics._ask("https://api.betterlyrics.org/getLyrics", {
-      s: title,
-      a: artist,
-      al: album ?? "",
-      d: Math.round(duration),
-    });
-    return answer?.ttml ? SongLyrics.parseTtml(answer.ttml, duration) : [];
+    // It files songs under "A, B", where players say "A & B". Songs it has not
+    // filed that way are refused with 401.
+    const names = [artist.replace(/ & /g, ", "), artist, artist.split(/, | & /)[0]];
+    for (const name of new Set(names)) {
+      const answer = await SongLyrics._ask(
+        "https://api.betterlyrics.org/getLyrics",
+        { s: title, a: name, al: album ?? "", d: Math.round(duration) },
+      ).catch((error) => {
+        if (!/: 401$/.test(error.message)) throw error;
+      });
+      const lines = answer?.ttml ? SongLyrics.parseTtml(answer.ttml, duration) : [];
+      if (lines.length) return lines;
+    }
+    return [];
   }
 
   /** Everything in Karalyr is timed per word, but often by a computer. */

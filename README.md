@@ -66,8 +66,7 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 
 Two sources, chosen automatically:
 
-- **Synced lyrics** (extension only): the extension reads the song title, artist, album and position from the music tab and looks the song up in up to three free libraries. Each receives the title, artist, album and length. [Better Lyrics](https://better-lyrics.boidu.dev/) comes first: it times every syllable and says how long each is held. Next is [Karalyr](https://karalyr.com), timed per word. Last is [LRCLIB](https://lrclib.net), used per line: whole lines appear as they start. (LRCLIB has word times for some songs, but they are computed and drift in sung parts, so they are ignored.) The status line names the library and the kind of timing.
-- **Held notes**: when a library says how long a word lasts, its vowel stretches for as long as the note is held.
+- **Synced lyrics** (extension only): the extension reads the song title, artist, album and position from the music tab and looks the song up in up to three free libraries. Each receives the title, artist, album and length. [Better Lyrics](https://better-lyrics.boidu.dev/) comes first: it times every word. Next is [Karalyr](https://karalyr.com), timed per word. Last is [LRCLIB](https://lrclib.net), used per line: whole lines appear as they start. (LRCLIB has word times for some songs, but they are computed and drift in sung parts, so they are ignored.) The status line names the library and the kind of timing.
 - **Speech recognition** (microphone, shared tabs, and songs LRCLIB doesn't have): the browser's own `SpeechRecognition`. Most browsers send the audio to their servers for this. It is built for talking, so it misses many sung words. A shared tab can only be transcribed in recent Chrome and Edge; elsewhere the browser listens to the microphone.
 
 Neither runs unless Lyrics mode is open. If words run early or late, adjust **Lyrics timing**.

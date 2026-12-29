@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "name": "Audio Visualizer",
   "description": "Visualizes the music playing in a tab or installed web app such as YouTube Music.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minimum_chrome_version": "116",
   "permissions": ["tabCapture", "activeTab", "scripting"],
+  "host_permissions": ["https://api.betterlyrics.org/*"],
   "background": { "service_worker": "extension/background.js" },
   "action": {
     "default_title": "Visualize this tab",
