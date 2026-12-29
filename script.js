@@ -327,16 +327,9 @@ class ScreenPalette {
     const gain = 255 / Math.max(1, Math.max(r, g, b) - grey);
     return [(r - grey) * gain, (g - grey) * gain, (b - grey) * gain];
   }
-
-  /** Graph links: pale on a standard screen, the node's own color on OLED. */
-  link(pale, r, g, b, alpha) {
-    return this.oled
-      ? this.rgb(r, g, b, Math.min(1, alpha * 1.15))
-      : `rgba(${pale},${alpha})`;
-  }
 }
 
-/** Every mode, in menu order. `scene` modes are drawn by scenes.js. */
+/** Every mode, in menu order. `scene` modes need WebGL (scenes.js). */
 const MODES = [
   { id: "lyrics", name: "Lyrics" },
   { id: "sphere", name: "Sphere", scene: true },
@@ -345,7 +338,7 @@ const MODES = [
   { id: "frequency3x", name: "Rain Drops" },
   { id: "frequency4x", name: "Frequency Bars" },
   { id: "circular", name: "Circular" },
-  { id: "audioGeometry", name: "Audio Geometry" },
+  { id: "audioGeometry", name: "Audio Geometry", scene: true },
 ];
 const DEFAULT_MODE = "frequency3x";
 
@@ -394,7 +387,7 @@ class AudioVisualizer {
     this.view = { width: 0, height: 0 };
     this.pixelRatio = 1;
 
-    this.scenes = new Scenes();
+    this.scenes = new Scenes(document.getElementById("scene"));
     this.lyrics = new LyricsStage(this.palette);
     this.lyricsFeed = new LyricsFeed(this.lyrics, (message) =>
       this.updateStatus(message),
@@ -445,13 +438,12 @@ class AudioVisualizer {
     this._agAmpSm = 0;
     this._agProjSX = new Float32Array(this._agCap);
     this._agProjSY = new Float32Array(this._agCap);
-    this._agProjZ = new Float32Array(this._agCap);
     this._agProjA = new Float32Array(this._agCap);
     this._agProjSize = new Float32Array(this._agCap);
     this._agProjR = new Uint8Array(this._agCap);
     this._agProjG = new Uint8Array(this._agCap);
     this._agProjB = new Uint8Array(this._agCap);
-    this._agSortIdx = new Array(this._agCap);
+    this._agShapes = new Float32Array(4096 * Scenes.SHAPE);
     /** When true, draws lines between consecutive temporal particles */
     this._agSequentialLines = true;
     this._agNeighborDistSq = 72 * 72;
@@ -963,6 +955,7 @@ class AudioVisualizer {
     this.audio.stop();
     this.isPlaying = false;
     this.clearVisuals();
+    this.scenes.canvas.hidden = true;
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.updateStatus("Paused", "info");
@@ -987,20 +980,20 @@ class AudioVisualizer {
       this._lastVisualType = this.visualType;
     }
     ctx.clearRect(0, 0, w, h);
+    this.scenes.canvas.hidden = !MODES.find((m) => m.id === this.visualType).scene;
 
     // These have their own camera, so the energy zoom below isn't for them
     if (Scenes.NAMES.includes(this.visualType)) return this.drawScene();
+    if (this.visualType === "audioGeometry") return this.drawAudioGeometry();
     if (this.visualType === "lyrics") return this.drawLyrics();
 
     // Continuous, subtle energy scale (no beat/pulse spikes).
-    const scale = this.visualScale || 1;
+    const scale = this.visualScale;
     ctx.save();
     ctx.translate(w * 0.5, h * 0.5);
     ctx.scale(scale, scale);
     ctx.translate(-w * 0.5, -h * 0.5);
-    ctx.globalAlpha = this.palette.oled
-      ? 1
-      : 0.85 + Math.min(0.15, this.visualIntensity * 0.15);
+    ctx.globalAlpha = this.strength;
 
     switch (this.visualType) {
       case "circular":
@@ -1012,25 +1005,29 @@ class AudioVisualizer {
       case "frequency4x":
         this.drawFrequencyBars4x();
         break;
-      case "audioGeometry":
-        this.drawAudioGeometry();
-        // Mirrored, like looking into a kaleidoscope
-        ctx.scale(-1, 1);
-        ctx.drawImage(this.canvas, -w, 0, w, h);
-        break;
     }
 
     ctx.restore();
   }
 
-  drawScene() {
-    const look = {
+  /** How opaque the flat modes are: a little fainter when it is quiet. */
+  get strength() {
+    return this.palette.oled
+      ? 1
+      : 0.85 + Math.min(0.15, this.visualIntensity * 0.15);
+  }
+
+  sceneLook() {
+    return {
       width: this.canvas.width,
       height: this.canvas.height,
       hue: this.hueOffset,
       oled: this.palette.oled,
       wide: this.palette.wide,
     };
+  }
+
+  drawScene() {
     const sound = {
       spectrum: this.frequencyData,
       sensitivity: this.sensitivity,
@@ -1039,9 +1036,8 @@ class AudioVisualizer {
       beat: this.behavior.beatEnv,
     };
     this.scenes.draw(
-      this.visualType, look, sound, this.lastFrameTime, this.frameMs,
+      this.visualType, this.sceneLook(), sound, this.lastFrameTime, this.frameMs,
     );
-    this.ctx.drawImage(this.scenes.canvas, 0, 0, this.view.width, this.view.height);
   }
 
   drawLyrics() {
@@ -1283,7 +1279,9 @@ class AudioVisualizer {
     if (origin === "center") depth.addColorStop(1, "rgba(0,0,0,0)");
     ctx.globalCompositeOperation = "source-atop";
     ctx.fillStyle = depth;
-    ctx.fillRect(-w, -h, w * 3, h * 3);
+    // Only where it darkens anything: filling the whole screen is slow
+    const top = origin === "top" ? -h : root - full;
+    ctx.fillRect(-w, top, w * 3, root + full - top);
     ctx.globalCompositeOperation = "source-over";
 
     if (drops) {
@@ -1416,10 +1414,8 @@ class AudioVisualizer {
   }
 
   drawAudioGeometry() {
-    if (!this.canvas || !this.ctx) return;
     this._ensureAudioGeomRing();
 
-    const ctx = this.ctx;
     const { width: w, height: h } = this.view;
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -1498,9 +1494,12 @@ class AudioVisualizer {
       p.born = now;
     }
 
+    // Particles past their age are invisible; the oldest come first
+    while (this._agCount && now - ring[this._agHead].born >= maxAge) {
+      this._agHead = (this._agHead + 1) % cap;
+      this._agCount--;
+    }
     const count = this._agCount;
-    if (count < 1) return;
-
     const head = this._agHead;
     const rotY = now * 0.00011;
     const rotX = now * 0.000065;
@@ -1512,13 +1511,11 @@ class AudioVisualizer {
 
     const sxArr = this._agProjSX;
     const syArr = this._agProjSY;
-    const zArr = this._agProjZ;
     const aArr = this._agProjA;
     const sArr = this._agProjSize;
     const rArr = this._agProjR;
     const gArr = this._agProjG;
     const bArr = this._agProjB;
-    const idxs = this._agSortIdx;
 
     for (let k = 0; k < count; k++) {
       const p = ring[(head + k) % cap];
@@ -1536,7 +1533,6 @@ class AudioVisualizer {
       const persp = focal / (focal + zClamped);
       sxArr[k] = cx + rx * scaleXY * persp;
       syArr[k] = cy + ry * scaleXY * persp;
-      zArr[k] = zClamped;
       aArr[k] = lifeA;
       sArr[k] = p.size * (0.75 + 0.45 * persp);
       rArr[k] = p.r;
@@ -1546,74 +1542,64 @@ class AudioVisualizer {
 
     this._agRemapSoftBoundaries(sxArr, syArr, count, w, h);
 
-    for (let k = 0; k < count; k++) idxs[k] = k;
-    idxs.length = count;
-    idxs.sort((i, j) => zArr[i] - zArr[j]);
+    // Light only adds up, so the order doesn't matter and nothing is sorted
+    let used = 0;
+    const add = (x1, y1, x2, y2, half, corner, r, g, b, alpha) => {
+      const at = used++ * Scenes.SHAPE;
+      if (at + Scenes.SHAPE > this._agShapes.length) {
+        const more = new Float32Array(this._agShapes.length * 2);
+        more.set(this._agShapes);
+        this._agShapes = more;
+      }
+      const to = this._agShapes;
+      to[at] = x1;
+      to[at + 1] = y1;
+      to[at + 2] = x2;
+      to[at + 3] = y2;
+      to[at + 4] = half;
+      to[at + 5] = corner;
+      to[at + 6] = r / 255;
+      to[at + 7] = g / 255;
+      to[at + 8] = b / 255;
+      to[at + 9] = alpha;
+    };
+    // Links are pale on a standard screen, the particle's own color on OLED
+    const { oled, minAlpha } = this.palette;
+    const link = (k, j, alpha, r, g, b) =>
+      oled
+        ? add(sxArr[k], syArr[k], sxArr[j], syArr[j], 0.5, 0,
+            rArr[k], gArr[k], bArr[k], alpha * 1.15)
+        : add(sxArr[k], syArr[k], sxArr[j], syArr[j], 0.5, 0, r, g, b, alpha);
 
     const neighMax = Math.min(this._agNeighborLookahead, count - 1);
     const d2Thr = this._agNeighborDistSq;
-    ctx.lineWidth = 1;
-    // Overlapping light adds up, so busy areas glow
-    ctx.globalCompositeOperation = "lighter";
-
-    for (let u = 0; u < count; u++) {
-      const k = idxs[u];
-      if (aArr[k] < 0.04) continue;
-      const lim = Math.min(k + neighMax, count - 1);
+    for (let k = 0; k < count; k++) {
+      // Particles after this one are younger, so its age sets the links' alpha
+      const age = aArr[k];
+      const near = age * 0.13;
+      const lim = age < 0.04 || near < 0.02 ? k : Math.min(k + neighMax, count - 1);
       for (let j = k + 1; j <= lim; j++) {
         const dx = sxArr[k] - sxArr[j];
         const dy = syArr[k] - syArr[j];
-        if (dx * dx + dy * dy > d2Thr) continue;
-        const alpha = Math.min(aArr[k], aArr[j]) * 0.13;
-        if (alpha < 0.02) continue;
-        ctx.strokeStyle = this.palette.link(
-          "180,200,230",
-          rArr[k],
-          gArr[k],
-          bArr[k],
-          alpha,
-        );
-        ctx.beginPath();
-        ctx.moveTo(sxArr[k], syArr[k]);
-        ctx.lineTo(sxArr[j], syArr[j]);
-        ctx.stroke();
+        if (dx * dx + dy * dy <= d2Thr) link(k, j, near, 180, 200, 230);
+      }
+      const next = age * 0.18;
+      if (this._agSequentialLines && k + 1 < count && next >= 0.028) {
+        link(k, k + 1, next, 140, 190, 255);
+      }
+      const half = sArr[k] * 0.5;
+      if (age >= Math.max(0.02, minAlpha) && half >= 0.175) {
+        add(sxArr[k] - half, syArr[k], sxArr[k] + half, syArr[k], half, half,
+          rArr[k], gArr[k], bArr[k], age * 0.92);
       }
     }
-
-    if (this._agSequentialLines && count > 1) {
-      for (let k = 0; k < count - 1; k++) {
-        const alpha = Math.min(aArr[k], aArr[k + 1]) * 0.18;
-        if (alpha < 0.028) continue;
-        ctx.strokeStyle = this.palette.link(
-          "140,190,255",
-          rArr[k],
-          gArr[k],
-          bArr[k],
-          alpha,
-        );
-        ctx.beginPath();
-        ctx.moveTo(sxArr[k], syArr[k]);
-        ctx.lineTo(sxArr[k + 1], syArr[k + 1]);
-        ctx.stroke();
-      }
-    }
-
-    for (let u = 0; u < count; u++) {
-      const k = idxs[u];
-      const alpha = aArr[k];
-      if (alpha < Math.max(0.02, this.palette.minAlpha)) continue;
-      const sz = sArr[k];
-      if (sz < 0.35) continue;
-      ctx.fillStyle = this.palette.rgb(
-        rArr[k],
-        gArr[k],
-        bArr[k],
-        alpha * 0.92,
-      );
-      ctx.beginPath();
-      ctx.arc(sxArr[k], syArr[k], sz * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    const look = {
+      ...this.sceneLook(),
+      view: this.view,
+      zoom: this.visualScale,
+      strength: this.strength,
+    };
+    this.scenes.drawShapes(look, this._agShapes, used);
   }
 
   updateStatus(message, type = "active") {

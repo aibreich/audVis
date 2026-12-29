@@ -1,13 +1,17 @@
 /**
- * The 3D modes, drawn with WebGL onto a hidden canvas that the visualizer then
- * copies to the screen. Each is one object made of thousands of points, and all
- * read the same small texture: the spectrum of the last few seconds, one row
- * per moment.
+ * Everything drawn with WebGL, on a canvas of its own that lies over the 2D one.
+ * It is shown as it is: copying it to the 2D canvas first made every frame wait
+ * for the graphics card.
+ *
+ * Each 3D mode is one object made of thousands of points, and all read the same
+ * small texture: the spectrum of the last few seconds, one row per moment.
  *
  *   sphere - a globe pushed outward by the sound
  *   spikes - magnetic liquid: every pitch has its own spike, bass in the middle,
  *            and each hit throws a drop off its tip
  *   knot   - a rope tied into a three-leaf knot that swells with the sound
+ *
+ * drawShapes() is for flat modes with too many lines and dots to draw one by one.
  */
 class Scenes {
   static NAMES = ["sphere", "spikes", "knot"];
@@ -58,6 +62,48 @@ class Scenes {
       vec3 c = mix(vColor, vec3(1.0), 0.25 * smoothstep(0.8, 1.0, vShine));
       color = vec4(c * ink, ink);
     }`;
+
+  /** Numbers per shape: x1, y1, x2, y2, half width, corner radius, r, g, b, a. */
+  static SHAPE = 10;
+  /** A line, or a dot when both ends are rounded; edges fade over one pixel. */
+  static SHAPES = [
+    `#version 300 es
+    in vec4 ends;
+    in vec2 size;
+    in vec4 ink;
+    uniform vec2 view;
+    uniform float zoom, mirror, pixel, strength;
+    out vec2 spot;
+    flat out vec2 reach;
+    flat out float corner;
+    flat out vec4 vInk;
+    void main() {
+      vec2 way = ends.zw - ends.xy;
+      float len = length(way);
+      way = len > 0.0 ? way / len : vec2(1.0, 0.0);
+      reach = vec2(len * 0.5, size.x) / pixel;
+      corner = size.y / pixel;
+      spot = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * (reach + 1.0);
+      vec2 p = (ends.xy + ends.zw) * 0.5 +
+               (way * spot.x + vec2(-way.y, way.x) * spot.y) * pixel;
+      p = (p / view * 2.0 - 1.0) * zoom;
+      gl_Position = vec4(p.x * mirror, -p.y, 0.0, 1.0);
+      float alpha = ink.a * strength;
+      vInk = vec4(ink.rgb * alpha, alpha);
+    }`,
+    `#version 300 es
+    precision highp float;
+    in vec2 spot;
+    flat in vec2 reach;
+    flat in float corner;
+    flat in vec4 vInk;
+    out vec4 color;
+    void main() {
+      vec2 d = abs(spot) - reach + corner;
+      float outside = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - corner;
+      color = vInk * clamp(0.5 - outside, 0.0, 1.0);
+    }`,
+  ];
 
   /** For solids that only fill in the depth. */
   static NOTHING = `
@@ -134,10 +180,12 @@ class Scenes {
       return vec4(p.xy * 2.05 * fit(), (depth - 2.0) / 4.5 * depth * 2.0 - depth, depth);
     }`;
 
-  constructor() {
-    this.canvas = document.createElement("canvas");
+  /** @param {HTMLCanvasElement} canvas */
+  constructor(canvas) {
+    this.canvas = canvas;
     this.gl = this.canvas.getContext("webgl2", {
-      antialias: true,
+      // The points already have soft edges; smoothing them again is slow
+      antialias: false,
       alpha: true,
       premultipliedAlpha: true,
       powerPreference: "high-performance",
@@ -164,7 +212,9 @@ class Scenes {
       [gl.FRAGMENT_SHADER, fragment],
     ]) {
       const shader = gl.createShader(type);
-      gl.shaderSource(shader, Scenes.HELPERS + source);
+      gl.shaderSource(
+        shader, source.startsWith("#version") ? source : Scenes.HELPERS + source,
+      );
       gl.compileShader(shader);
       if (
         !gl.getShaderParameter(shader, gl.COMPILE_STATUS) &&
@@ -313,6 +363,20 @@ class Scenes {
       Scenes.POINT,
     );
 
+    this._flat = this._program(...Scenes.SHAPES);
+    const shapes = gl.createVertexArray();
+    gl.bindVertexArray(shapes);
+    this._shapes = { vao: shapes, buffer: gl.createBuffer(), room: 0 };
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._shapes.buffer);
+    let offset = 0;
+    for (const [name, size] of [["ends", 4], ["size", 2], ["ink", 4]]) {
+      const at = gl.getAttribLocation(this._flat.program, name);
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, size, gl.FLOAT, false, Scenes.SHAPE * 4, offset * 4);
+      gl.vertexAttribDivisor(at, 1);
+      offset += size;
+    }
+
     // Grids that the vertex shaders wrap into the rope and into one spike
     this._sheet = this._grid(480, 20);
     this._cone = this._grid(18, 10);
@@ -410,18 +474,8 @@ class Scenes {
   draw(name, look, sound, timeMs, dtMs) {
     const gl = this.gl;
     if (gl.isContextLost()) return;
-    if (this.canvas.width !== look.width || this.canvas.height !== look.height) {
-      this.canvas.width = look.width;
-      this.canvas.height = look.height;
-    }
-    if ("drawingBufferColorSpace" in gl) {
-      gl.drawingBufferColorSpace = look.wide ? "display-p3" : "srgb";
-    }
+    this._clearFrame(look);
     this._remember(sound.spectrum, sound.sensitivity, dtMs);
-
-    gl.viewport(0, 0, look.width, look.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (name === "spikes") this._raiseSpikes(sound, dtMs);
     const solid = { spikes: this._magnet, knot: this._solid }[name];
     if (solid) {
@@ -454,6 +508,56 @@ class Scenes {
     gl.drawArrays(gl.POINTS, 0, count);
     gl.bindVertexArray(null);
     gl.depthMask(true);
+  }
+
+  /**
+   * Draws lines and dots in one go, their light added up, then mirrored left to
+   * right like in a kaleidoscope.
+   * @param {object} look as for draw(), plus {view: {width, height} in the shapes'
+   *   units, zoom, strength 0..1}
+   * @param {Float32Array} shapes Scenes.SHAPE numbers each
+   */
+  drawShapes(look, shapes, count) {
+    const gl = this.gl;
+    if (gl.isContextLost()) return;
+    this._clearFrame(look);
+    const { vao, buffer } = this._shapes;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    if (this._shapes.room < shapes.length) {
+      this._shapes.room = shapes.length;
+      gl.bufferData(gl.ARRAY_BUFFER, shapes.byteLength, gl.STREAM_DRAW);
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, shapes, 0, count * Scenes.SHAPE);
+
+    const { program, place } = this._flat;
+    gl.useProgram(program);
+    gl.uniform2f(place("view"), look.view.width, look.view.height);
+    gl.uniform1f(place("pixel"), look.view.width / look.width / look.zoom);
+    gl.uniform1f(place("zoom"), look.zoom);
+    gl.uniform1f(place("strength"), look.strength);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.bindVertexArray(vao);
+    for (const side of [1, -1]) {
+      gl.uniform1f(place("mirror"), side);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  _clearFrame(look) {
+    const gl = this.gl;
+    if (this.canvas.width !== look.width || this.canvas.height !== look.height) {
+      this.canvas.width = look.width;
+      this.canvas.height = look.height;
+    }
+    if ("drawingBufferColorSpace" in gl) {
+      gl.drawingBufferColorSpace = look.wide ? "display-p3" : "srgb";
+    }
+    gl.viewport(0, 0, look.width, look.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   }
 
   /** Bass in the middle, higher pitches further out, left and right alike. */
