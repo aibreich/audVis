@@ -66,7 +66,7 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 
 Two sources, chosen automatically:
 
-- **Synced lyrics** (extension only): the extension reads the song title, artist, album and position from the music tab and looks the song up in free libraries, stopping at the first that has it timed per word: [Better Lyrics](https://better-lyrics.boidu.dev/), QQ Music's lyrics (served by Better Lyrics), then [Karalyr](https://karalyr.com). Failing that, it uses line times from Better Lyrics or [LRCLIB](https://lrclib.net), and whole lines appear as they start. (LRCLIB has word times for some songs, but they are computed and drift in sung parts, so they are ignored.) Each request contains the title, artist, album and length. The status line names the library and the kind of timing.
+- **Synced lyrics** (extension only): the extension reads the song title, artist, album and position from the music tab and looks the song up in free libraries, stopping at the first that has it timed per word: [Better Lyrics](https://better-lyrics.boidu.dev/), QQ Music (served by Better Lyrics), then [Karalyr](https://karalyr.com). Failing that, it uses line times from Better Lyrics or [LRCLIB](https://lrclib.net), and whole lines appear as they start. (LRCLIB has word times for some songs, but they are computed and drift in sung parts, so they are ignored.) Each request contains the title, artist, album and length. QQ Music often mishears words, so when another library has the song, QQ Music only supplies the word times. Words that a library blanks out (`****`) are filled in from the others. The status line names the library and the kind of timing.
 - **Speech recognition** (microphone, shared tabs, and songs LRCLIB doesn't have): the browser's own `SpeechRecognition`. Most browsers send the audio to their servers for this. It is built for talking, so it misses many sung words. A shared tab can only be transcribed in recent Chrome and Edge; elsewhere the browser listens to the microphone.
 
 Neither runs unless Lyrics mode is open. If words run early or late, adjust **Lyrics timing**.
@@ -83,6 +83,7 @@ audVis/
 ├─ scenes.js             # WebGL modes: Terrain, Tunnel, Sphere
 ├─ lyrics/
 │  ├─ source.js          # lyrics lookup and parsing, speech recognition
+│  ├─ timing.js          # combines the words of one library with the times of another
 │  ├─ feed.js            # Picks a source and follows the song position
 │  ├─ stage.js           # Poster layout, camera and drawing
 │  ├─ rhymes.js          # Rhyme matching

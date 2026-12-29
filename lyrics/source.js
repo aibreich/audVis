@@ -177,7 +177,7 @@ class SongLyrics {
     const wanted = plain(title);
     const latin = /^[a-z0-9]+$/;
     if (
-      latin.test(named) && latin.test(wanted) &&
+      named.length > 2 && latin.test(named) && latin.test(wanted) &&
       !named.includes(wanted) && !wanted.includes(named)
     ) {
       return []; // another song
@@ -284,22 +284,54 @@ class SongLyrics {
    */
   static async find(song) {
     const byWord = (lines) => lines.some((line) => !line.byLine);
-    let whole = [];
     // Without a length it could match another version of the song
-    if (song.duration >= 1 && song.duration <= 3600) {
-      const quiet = (error) => {
-        console.warn("Word-timed lyrics lookup failed:", error);
-        return [];
-      };
-      whole = await SongLyrics._askBetterLyrics("getLyrics", song).catch(quiet);
-      if (byWord(whole)) return { lines: whole, source: "Better Lyrics" };
-      const qq = await SongLyrics._askBetterLyrics("qq/getLyrics", song).catch(quiet);
-      if (byWord(qq)) return { lines: qq, source: "QQ Music" };
-      const lines = await SongLyrics._askKaralyr(song).catch(quiet);
-      if (byWord(lines)) return { lines, source: "Karalyr" };
+    if (!(song.duration >= 1 && song.duration <= 3600)) {
+      return { lines: await SongLyrics._findOnLrclib(song), source: "LRCLIB" };
     }
-    if (whole.length) return { lines: whole, source: "Better Lyrics" };
-    return { lines: await SongLyrics._findOnLrclib(song), source: "LRCLIB" };
+    const quiet = (error) => {
+      console.warn("Word-timed lyrics lookup failed:", error);
+      return [];
+    };
+    const askQq = () =>
+      SongLyrics._askBetterLyrics("qq/getLyrics", song).catch(quiet);
+
+    const better = await SongLyrics._askBetterLyrics("getLyrics", song).catch(quiet);
+    if (byWord(better)) {
+      if (hasBlanks(better)) {
+        fillBlanks(better, await SongLyrics._findOnLrclib(song).catch(quiet));
+      }
+      if (hasBlanks(better)) fillBlanks(better, await askQq());
+      return { lines: better, source: "Better Lyrics" };
+    }
+
+    let offline = null;
+    const [qq, lrclib] = await Promise.all([
+      askQq(),
+      SongLyrics._findOnLrclib(song).catch((error) => {
+        offline = error;
+        return [];
+      }),
+    ]);
+    const lines = better.length ? better : lrclib;
+    let source = better.length ? "Better Lyrics" : "LRCLIB";
+    if (byWord(qq) && !lines.length) return { lines: qq, source: "QQ Music" };
+    if (byWord(qq)) {
+      // QQ Music knows when words are sung but often mishears them, so it only
+      // lends its times, and only if it is about the same song
+      if (better.length && lrclib.length) outvote(lines, qq, lrclib);
+      const { pairs, share } = matchWords(lines, qq);
+      if (share >= 0.6) {
+        fillBlanks(lines, lrclib);
+        fillBlanks(lines, qq);
+        const timed = borrowTimes(lines, pairs);
+        if (byWord(timed)) return { lines: timed, source: `${source}, QQ Music` };
+      }
+    }
+    const karalyr = await SongLyrics._askKaralyr(song).catch(quiet);
+    if (byWord(karalyr)) return { lines: karalyr, source: "Karalyr" };
+    fillBlanks(lines, lrclib);
+    if (!lines.length && offline) throw offline;
+    return { lines, source };
   }
 
   static async _findOnLrclib({ title, artist, album, duration }) {
