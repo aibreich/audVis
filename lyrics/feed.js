@@ -10,7 +10,7 @@ class LyricsFeed {
   constructor(stage, onStatus) {
     this.stage = stage;
     this._onStatus = onStatus;
-    this._found = new Map(); // song -> promise of lines
+    this._found = new Map(); // song -> promise of { lines, source }
     this._clock = { time: 0, at: 0, rate: 0 };
     this._shift = 0;
   }
@@ -93,9 +93,10 @@ class LyricsFeed {
     this._onStatus(`Finding lyrics for ${name}`);
     if (!this._found.has(song)) this._found.set(song, SongLyrics.find(playing));
     let lines = [];
+    let source = "";
     let failed = false;
     try {
-      lines = await this._found.get(song);
+      ({ lines, source } = await this._found.get(song));
     } catch (error) {
       console.warn("Lyrics lookup failed:", error);
       this._found.delete(song); // try again next time it plays
@@ -105,7 +106,9 @@ class LyricsFeed {
     if (lines.length) {
       this.stage.setLines([...LyricsFeed.titleCard(playing, lines), ...lines]);
       const byWord = lines.some((line) => !line.byLine);
-      this._onStatus(`${name} (timed by ${byWord ? "word" : "line"})`);
+      this._onStatus(
+        `${name} (timed by ${byWord ? "word" : "line"}, ${source})`,
+      );
     } else {
       this._listen(
         failed

@@ -3,11 +3,15 @@
  *
  *   line: { start, end, words: [{ text, start, end }] }   (seconds)
  *
+ * A word can also have `parts` ([{ letters, start, end }], its syllables), or
+ * `guessed` when its end is unknown.
+ *
  * Most synced lyrics only say when a line starts. Those lines are marked
  * `byLine`, and their words arrive together instead of at guessed moments.
  *
  *   SongLyrics - the extension reads which song is playing, and time-synced
- *                lyrics come from karalyr.com (per word) or lrclib.net
+ *                lyrics come from betterlyrics.org (per syllable),
+ *                karalyr.com (per word) or lrclib.net (per line)
  *   HeardWords - the browser's speech recognition listens to the same audio
  */
 
@@ -42,6 +46,29 @@ function spreadWords(text, start, end) {
   });
 }
 
+/**
+ * Joins syllables into words: a new word starts where there is white space.
+ * @param {Array} pieces [{ text, start, end }], text with its spaces
+ */
+function joinSyllables(pieces) {
+  const words = [];
+  let open = false;
+  for (const { text, start, end } of pieces) {
+    const bare = text.trim();
+    if (!bare) {
+      open = false;
+      continue;
+    }
+    if (!open || /^\s/.test(text)) words.push({ text: "", start, end, parts: [] });
+    const word = words.at(-1);
+    word.text += bare;
+    word.end = end;
+    word.parts.push({ letters: Array.from(bare).length, start, end });
+    open = !/\s$/.test(text);
+  }
+  return words.filter((w) => Number.isFinite(w.start) && w.end >= w.start);
+}
+
 /** A line whose word times are unknown: all of it appears as it starts. */
 function wholeLine(text, start, end) {
   const words = spreadWords(text, start, end);
@@ -71,103 +98,84 @@ class SongLyrics {
       const end = rows[i + 1]?.start ?? start + 5;
       const plain = text.replace(/<[^>]*>/g, " ").trim();
       if (!/[\p{L}\p{N}]/u.test(plain)) return; // blank, or only "♪"
-      const marked = [
+      // An empty mark says when the word before it ends
+      const marks = [
         ...text.matchAll(/<(\d+):(\d+(?:[.:]\d+)?)>\s*([^<]*)/g),
-      ].filter((m) => m[3].trim());
-      if (!marked.length) {
+      ];
+      if (!marks.some((m) => m[3].trim())) {
         lines.push(wholeLine(plain, start, end));
         return;
       }
-      const words = marked.flatMap(([, m, s, chunk], w) => {
+      const words = marks.flatMap(([, m, s, chunk], w) => {
         const from = seconds(m, s);
-        const next = marked[w + 1];
-        return spreadWords(
-          chunk,
-          from,
-          next ? seconds(next[1], next[2]) : Math.min(end, from + 1),
-        );
+        const next = marks[w + 1];
+        const to = next ? seconds(next[1], next[2]) : Math.min(end, from + 1);
+        const texts = splitWords(chunk);
+        if (next && texts.length === 1) {
+          return [{ text: texts[0], start: from, end: to }];
+        }
+        return spreadWords(chunk, from, to).map((w) => ({ ...w, guessed: true }));
       });
       lines.push({ start, end: words.at(-1).end, words });
     });
     return lines;
   }
 
-  /** Reads line and word times from LRCLIB's "Lyricsfile" YAML. */
-  static parseLyricsfile(yaml) {
-    const rows = yaml.split(/\r?\n/);
-    const first = rows.findIndex((r) => /^lines:\s*$/.test(r)) + 1;
-    if (!first) return [];
-    const unquote = (value) => {
-      if (value.startsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
-      if (value.startsWith('"')) {
-        try {
-          return JSON.parse(value);
-        } catch {
-          return value.slice(1, -1);
-        }
-      }
-      return value;
-    };
-
-    const raw = [];
-    let lineColumn = -1;
-    let word = null;
-    for (const row of rows.slice(first)) {
-      if (/^[a-z]/.test(row)) break; // the next top-level key
-      const m = row.match(/^(\s*)(- +)?(\w+):\s*(.*?)\s*$/);
-      if (!m) continue;
-      const column = m[1].length + (m[2]?.length ?? 0);
-      if (lineColumn < 0) lineColumn = column;
-      if (m[2]) {
-        if (column === lineColumn) raw.push({ words: [] });
-        else raw.at(-1).words.push((word = {}));
-      }
-      const item = column === lineColumn ? raw.at(-1) : word;
-      if (item && m[3] !== "words") item[m[3]] = unquote(m[4]);
-    }
+  /** Apple-style TTML: <p> lines of <span> syllables, spaces between words. */
+  static parseTtml(ttml, duration) {
+    const seconds = (stamp) =>
+      (stamp ?? "").split(":").reduce((sum, n) => sum * 60 + parseFloat(n), 0);
+    const doc = new DOMParser().parseFromString(ttml, "text/xml");
+    // Another edit of the song would drift out of time
+    const length = seconds(doc.querySelector("body")?.getAttribute("dur"));
+    if (length && duration && Math.abs(length - duration) > 4) return [];
 
     const lines = [];
-    for (const { text = "", start_ms, end_ms, words } of raw) {
-      const start = Number(start_ms) / 1000;
-      if (!text.trim() || !Number.isFinite(start)) continue;
-      // Syllable-timed files split words; join pieces that have no space between
-      const joined = [];
-      for (const w of words) {
-        const piece = {
-          text: w.text ?? "",
-          start: Number(w.start_ms) / 1000,
-          end: Number(w.end_ms ?? w.start_ms) / 1000,
-        };
-        const last = joined.at(-1);
-        if (last && !/\s$/.test(last.text) && !/^\s/.test(piece.text)) {
-          last.text += piece.text;
-          last.end = piece.end;
-        } else joined.push(piece);
+    for (const p of doc.querySelectorAll("p")) {
+      const pieces = [];
+      const collect = (parent) => {
+        for (const node of parent.childNodes) {
+          if (node.nodeType === Node.TEXT_NODE) {
+            // The space between two spans belongs to the word before it
+            if (/^\s/.test(node.data) && pieces.length) pieces.at(-1).text += " ";
+          } else if (node.getAttribute?.("begin")) {
+            pieces.push({
+              text: node.textContent,
+              start: seconds(node.getAttribute("begin")),
+              end: seconds(node.getAttribute("end")),
+            });
+          } else if (node.nodeType === Node.ELEMENT_NODE && !node.hasAttribute("ttm:role")) {
+            collect(node); // roles are backing vocals and translations
+          }
+        }
+      };
+      collect(p);
+      const words = joinSyllables(pieces);
+      const start = seconds(p.getAttribute("begin"));
+      if (words.length) {
+        lines.push({ start: words[0].start, end: words.at(-1).end, words });
+      } else if (p.textContent.trim() && Number.isFinite(start)) {
+        const end = seconds(p.getAttribute("end")) || start + 4;
+        lines.push(wholeLine(p.textContent, start, end));
       }
-      const timed = joined
-        .map((w) => ({ ...w, text: w.text.trim() }))
-        .filter((w) => w.text && Number.isFinite(w.start));
-      const end = Number(end_ms) / 1000 || start + 4;
-      lines.push(
-        timed.length
-          ? { start, end: timed.at(-1).end, words: timed }
-          : wholeLine(text, start, end),
-      );
     }
     return lines.sort((a, b) => a.start - b.start);
   }
 
+  /**
+   * LRCLIB also has word times for some songs, but they are computed and run
+   * up to a second ahead in sung parts, so only its line times are used.
+   */
   static _toLines(record) {
-    if (record?.hasWordSync && record.lyricsfile) {
-      const lines = SongLyrics.parseLyricsfile(record.lyricsfile);
-      if (lines.length) return lines;
-    }
     return record?.syncedLyrics ? SongLyrics.parseLrc(record.syncedLyrics) : [];
   }
 
   static async _ask(address, params, headers = {}) {
     const query = new URLSearchParams(params);
-    const response = await fetch(`${address}?${query}`, { headers });
+    const response = await fetch(`${address}?${query}`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`${address}: ${response.status}`);
     return response.json();
@@ -179,29 +187,62 @@ class SongLyrics {
     });
   }
 
-  /** Karalyr is small, but everything in it is timed word by word. */
-  static async _findByWord(params) {
-    try {
-      const match = await SongLyrics._ask("https://karalyr.com/api/get", params);
-      const lines = SongLyrics._toLines(match);
-      return lines.some((l) => !l.byLine) ? lines : [];
-    } catch (error) {
-      console.warn("Word-timed lyrics lookup failed:", error);
-      return [];
-    }
+  /** Better Lyrics is free to read for every song it already has. */
+  static async _askBetterLyrics({ title, artist, album, duration }) {
+    const answer = await SongLyrics._ask("https://api.betterlyrics.org/getLyrics", {
+      s: title,
+      a: artist,
+      al: album ?? "",
+      d: Math.round(duration),
+    });
+    return answer?.ttml ? SongLyrics.parseTtml(answer.ttml, duration) : [];
   }
 
-  /** @returns {Promise<Array>} lines, or [] when nobody has synced this song */
-  static async find({ title, artist, album, duration }) {
+  /** Everything in Karalyr is timed per word, but often by a computer. */
+  static async _askKaralyr({ title, artist, album, duration }) {
+    const params = { track_name: title, artist_name: artist };
+    if (album) params.album_name = album;
+    params.duration = Math.round(duration);
+    return SongLyrics._toLines(
+      await SongLyrics._ask("https://karalyr.com/api/get", params),
+    );
+  }
+
+  /**
+   * @returns {Promise<{lines: Array, source: string}>} the best timing anyone
+   *   has for this song, or no lines when nobody has synced it
+   */
+  static async find(song) {
+    const byWord = (lines) => lines.some((line) => !line.byLine);
+    let whole = [];
+    // Without a length it could match another version of the song
+    if (song.duration >= 1 && song.duration <= 3600) {
+      const quiet = (error) => {
+        console.warn("Word-timed lyrics lookup failed:", error);
+        return [];
+      };
+      const karalyr = SongLyrics._askKaralyr(song).catch(quiet);
+      const better = await SongLyrics._askBetterLyrics(song).catch(quiet);
+      if (byWord(better)) return { lines: better, source: "Better Lyrics" };
+      const lines = await karalyr;
+      if (byWord(lines)) return { lines, source: "Karalyr" };
+      whole = better;
+    }
+    try {
+      const lines = await SongLyrics._findOnLrclib(song);
+      if (lines.length) return { lines, source: "LRCLIB" };
+    } catch (error) {
+      if (!whole.length) throw error;
+    }
+    return { lines: whole, source: "Better Lyrics" };
+  }
+
+  static async _findOnLrclib({ title, artist, album, duration }) {
     const exact = { track_name: title, artist_name: artist };
     if (album) exact.album_name = album;
     if (duration >= 1 && duration <= 3600) {
       exact.duration = Math.round(duration);
     }
-    // Without a length it could match another version of the song
-    const byWord = exact.duration ? await SongLyrics._findByWord(exact) : [];
-    if (byWord.length) return byWord;
-
     const match = await SongLyrics._askLrclib("get", exact);
     if (match?.instrumental) return [];
     const lines = SongLyrics._toLines(match);
@@ -213,7 +254,7 @@ class SongLyrics {
       artist_name: artist.split(/,| & | feat\.? /i)[0].trim(),
     });
     const near = (results ?? [])
-      .filter((r) => r.syncedLyrics || r.hasWordSync)
+      .filter((r) => r.syncedLyrics)
       .map((r) => ({ r, off: duration ? Math.abs(r.duration - duration) : 0 }))
       // Another edit of the song would drift out of time
       .filter(({ off }) => off <= 4)

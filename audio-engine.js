@@ -339,7 +339,10 @@ class AudioEngine {
   /** Seconds until captured sound is heard, when this engine plays it on. */
   get outputDelay() {
     if (!this._playThrough || !this.context) return 0;
-    return (this.context.baseLatency || 0) + (this.context.outputLatency || 0);
+    const capture = 0.04; // measured: how far Chrome's tab capture runs behind
+    return (
+      capture + (this.context.baseLatency || 0) + (this.context.outputLatency || 0)
+    );
   }
 
   get sampleRate() {
