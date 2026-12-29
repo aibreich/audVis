@@ -98,8 +98,28 @@ function matchWords(lines, timed) {
   return { pairs, share: alike / Math.max(1, Math.min(n, m)) };
 }
 
-/** Gives lines timed as a whole the word times found by matchWords. */
+/**
+ * How far the other library's lines start behind ours. A steady lateness can be
+ * taken out; a wide spread means that its times are careless.
+ */
+function lateness(lines, pairs) {
+  const late = lines
+    .filter((line) => pairs.has(line.words[0]))
+    .map((line) => pairs.get(line.words[0]).start - line.start)
+    .sort((a, b) => a - b);
+  const at = (share) => late[Math.round((late.length - 1) * share)] ?? 0;
+  return { usual: at(0.5), spread: at(0.9) - at(0.1) };
+}
+
+/**
+ * Gives lines timed as a whole the word times found by matchWords, or returns
+ * them unchanged when those times can't be trusted for this song.
+ */
 function borrowTimes(lines, pairs) {
+  const { usual, spread } = lateness(lines, pairs);
+  // Measured on real songs: 0.4 to 0.57 where the times were good, 0.74 where
+  // they were clearly off
+  if (spread > 0.65) return lines;
   const joined = lines.map((line, index) => {
     const { words } = line;
     const found = words.filter((w) => pairs.has(w)).length;
@@ -108,8 +128,9 @@ function borrowTimes(lines, pairs) {
 
     const next = lines[index + 1]?.start ?? Infinity;
     const result = words.map((word) => {
-      const { start, end } = pairs.get(word) ?? {};
-      return { text: word.text, start, end };
+      const times = pairs.get(word);
+      if (!times) return { text: word.text };
+      return { text: word.text, start: times.start - usual, end: times.end - usual };
     });
     // Words the other library lacks share the time between their neighbours
     for (let i = 0; i < result.length; i++) {
@@ -143,7 +164,7 @@ function borrowTimes(lines, pairs) {
       word.end = Math.max(word.end, word.start);
     });
     // The libraries disagree too much about this line
-    if (Math.abs(result[0].start - line.start) > 1.5) return line;
+    if (Math.abs(result[0].start - line.start) > 0.6) return line;
     return { start: result[0].start, end: result.at(-1).end, words: result };
   });
   return joined.sort((a, b) => a.start - b.start);
