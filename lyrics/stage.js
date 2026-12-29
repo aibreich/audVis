@@ -188,7 +188,7 @@ class LyricsStage {
         (sum, s, r) => sum + s * (highest(rows[r]) + lowest(rows[r]) + gap), 0,
       );
       // Prefer another shape to a row too small to read
-      const small = Math.max(0, Math.log(1.05 / Math.min(...sizes)));
+      const small = Math.max(0, Math.log(0.9 / Math.min(...sizes)));
       const miss = Math.abs(Math.log(height / W / aspect)) + small * 1.6;
       if (!best || miss < best.miss) best = { rows, sizes, height, miss };
     }
@@ -216,6 +216,24 @@ class LyricsStage {
     return { placed, width, height: best.height };
   }
 
+  /** The side of the last poster where the next one goes. */
+  _nextWay(last, view) {
+    const [x, y] = last.way ?? [0, 0];
+    // A tilted poster is followed by an upright one on the same side, so that
+    // both keep a straight edge in common
+    if (last.pitch) return [0, y];
+    // Tall screens have no room for two posters side by side
+    if (view.width <= view.height) return [0, 1];
+    // Two tall posters on top of each other come out small
+    if (x && last.height > LyricsStage.WIDTH * 0.7 && Math.random() < 0.5) return [x, 0];
+    // Sideways and up or down take turns. It never goes straight back, where
+    // the line before last has only just left.
+    const sideways = x ? false : y ? true : Math.random() < 0.5;
+    const before = (sideways ? this._lastX : this._lastY) ?? 1;
+    const next = Math.random() < 0.7 ? -before : before;
+    return sideways ? [(this._lastX = next), 0] : [0, (this._lastY = next)];
+  }
+
   /** Joins the next poster to the last; stressed lines turn more. */
   _place(ctx, line, view) {
     const last = this.posters.at(-1);
@@ -226,28 +244,24 @@ class LyricsStage {
       x: 0, y: 0, z: 0, yaw: 0, pitch: 0,
     };
     if (last) {
+      const [x, y] = (poster.way = this._nextWay(last, view));
       const angle = strong ? 0.8 : 0.55;
       poster.yaw = last.yaw;
-      // Tall screens have no room for two posters side by side
-      // and wide ones none for a tall poster with another below it
-      const beside =
-        view.width > view.height && !last.pitch &&
-        (n % 3 !== 0 || last.height > LyricsStage.WIDTH * 0.45);
-      if (beside) {
+      if (x) {
         // Round a corner, turning back at the next one
         this._turnSide = -(this._turnSide ?? -1);
         poster.yaw += this._turnSide * angle;
-      } else if (!last.pitch && (strong || n % 2)) {
-        // Laid down like a road in front of the wall, or leaning away from it
-        poster.pitch = strong || n % 4 === 1 ? -angle : angle * 0.8;
+      } else if (!last.pitch && (strong || Math.random() < 0.25)) {
+        // Toward the viewer like a floor or ceiling, or leaning away
+        poster.pitch = y * (strong || Math.random() < 0.5 ? -angle : angle * 0.8);
       }
-      // The middle of the edge they share
+      // The middle of the edge they share, moved along it for some variety
       const gap = LyricsStage.WIDTH * 0.05;
-      const edge = beside
-        ? LyricsStage._turn(last, last.width / 2 + gap, 0, 0)
-        : LyricsStage._turn(last, 0, last.height / 2 + gap, 0);
+      const slide = (Math.random() - 0.5) * 0.4;
+      const edge = x
+        ? LyricsStage._turn(last, x * (last.width / 2 + gap), slide * last.height, 0)
+        : LyricsStage._turn(last, slide * last.width, y * (last.height / 2 + gap), 0);
       poster.joint = {
-        beside,
         gap,
         x: last.x + edge[0],
         y: last.y + edge[1],
@@ -263,18 +277,22 @@ class LyricsStage {
   /** Lays the words out, keeping the edge that touches the last poster. */
   _fill(ctx, poster, view) {
     const { joint, line } = poster;
+    const [x, y] = poster.way ?? [0, 0];
     const shape = view.height / view.width;
-    const aspect = joint?.beside
-      ? clamp(shape * 1.15, 0.4, 1)
-      : clamp(shape * 0.5, 0.24, 0.8);
+    const aspect = x
+      ? clamp(shape * 0.7, 0.3, 1)
+      : clamp(shape * 0.45, 0.24, 0.8);
     Object.assign(poster, this._compose(ctx, line, aspect), {
       shape,
       revision: line.revision,
     });
     if (!joint) return;
-    const out = joint.beside
-      ? LyricsStage._turn(poster, joint.gap + poster.width / 2, 0, 0)
-      : LyricsStage._turn(poster, 0, joint.gap + poster.height / 2, 0);
+    const out = LyricsStage._turn(
+      poster,
+      x * (joint.gap + poster.width / 2),
+      y * (joint.gap + poster.height / 2),
+      0,
+    );
     poster.x = joint.x + out[0];
     poster.y = joint.y + out[1];
     poster.z = joint.z + out[2];
