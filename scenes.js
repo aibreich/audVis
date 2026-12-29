@@ -137,7 +137,8 @@ class Scenes {
   constructor() {
     this.canvas = document.createElement("canvas");
     this.gl = this.canvas.getContext("webgl2", {
-      antialias: true,
+      // The points already have soft edges; smoothing them again is slow
+      antialias: false,
       alpha: true,
       premultipliedAlpha: true,
       powerPreference: "high-performance",

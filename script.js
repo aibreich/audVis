@@ -1283,7 +1283,9 @@ class AudioVisualizer {
     if (origin === "center") depth.addColorStop(1, "rgba(0,0,0,0)");
     ctx.globalCompositeOperation = "source-atop";
     ctx.fillStyle = depth;
-    ctx.fillRect(-w, -h, w * 3, h * 3);
+    // Only where it darkens anything: filling the whole screen is slow
+    const top = origin === "top" ? -h : root - full;
+    ctx.fillRect(-w, top, w * 3, root + full - top);
     ctx.globalCompositeOperation = "source-over";
 
     if (drops) {
