@@ -340,7 +340,7 @@ class ScreenPalette {
 const MODES = [
   { id: "lyrics", name: "Lyrics" },
   { id: "sphere", name: "Sphere", scene: true },
-  { id: "liquid", name: "Liquid", scene: true },
+  { id: "spikes", name: "Spikes", scene: true },
   { id: "knot", name: "Knot", scene: true },
   { id: "frequency3x", name: "Rain Drops" },
   { id: "frequency4x", name: "Frequency Bars" },

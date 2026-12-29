@@ -5,19 +5,20 @@
  * per moment.
  *
  *   sphere - a globe pushed outward by the sound
- *   liquid - one drop per pitch range around a pool of bass; loud notes fling
- *            theirs out, and drops that touch run together
+ *   spikes - magnetic liquid: every pitch has its own spike, bass in the middle,
+ *            and each hit throws a drop off its tip
  *   knot   - a rope tied into a three-leaf knot that swells with the sound
  */
 class Scenes {
-  static NAMES = ["sphere", "liquid", "knot"];
+  static NAMES = ["sphere", "spikes", "knot"];
   static BANDS = 128;
   static ROWS = 160;
   /** Seconds of music visible at once. */
   static SPAN = 5;
-  /** Drops in the liquid; the first is the bass. */
-  static DROPS = 9;
-  static POINTS = { sphere: 26000, liquid: 42000, knot: 42000 };
+  /** Rings of spikes around the middle one: 1 + 6 + 12 + 18. */
+  static RINGS = 3;
+  static SPIKES = 37;
+  static POINTS = { sphere: 26000, spikes: 48000, knot: 42000 };
 
   static HELPERS = `#version 300 es
     precision highp float;
@@ -56,6 +57,44 @@ class Scenes {
       if (ink < 0.03) discard;
       vec3 c = mix(vColor, vec3(1.0), 0.25 * smoothstep(0.8, 1.0, vShine));
       color = vec4(c * ink, ink);
+    }`;
+
+  /** For solids that only fill in the depth. */
+  static NOTHING = `
+    out vec4 color;
+    void main() { color = vec4(0.0); }`;
+
+  /** The magnetic liquid: a low dome with a cone pulled up at every spike. */
+  static MAGNET = `
+    const int SPIKES = ${Scenes.SPIKES};
+    const float GAP = 0.37;   // between neighbours
+    const float REACH = 0.225; // foot of a spike
+    // height, seconds since its drop left, speed it left with, height then
+    uniform vec4 spikes[SPIKES];
+    uniform vec2 homes[SPIKES];
+    uniform float bands[SPIKES];
+    vec2 home(int i) { return homes[i] * GAP; }
+    float dome(vec2 q) { return 0.16 * (1.0 - dot(q, q) / 1.7); }
+    vec3 skin(int i, float away, float around, out vec3 normal) {
+      vec2 way = vec2(cos(around), sin(around));
+      vec2 q = home(i) + way * away;
+      float tip = 1.0 - away / REACH;
+      // Concave sides and a rounded point, as a magnet pulls them
+      float cone = pow(tip, 1.7);
+      float high = spikes[i].x * 0.78;
+      float slope = high * 1.7 * pow(tip, 0.7) / REACH;
+      normal = normalize(vec3(way.x * slope, 1.0, way.y * slope));
+      return vec3(q.x, dome(q) + high * cone, q.y);
+    }
+    vec3 view(vec3 p) {
+      p.xz = turn(p.xz, time * 0.06);
+      p.yz = turn(p.yz, -0.62 + 0.10 * sin(time * 0.13));
+      return p;
+    }
+    vec4 place(vec3 p) {
+      p.y -= 0.13;
+      float depth = 3.3 + p.z;
+      return vec4(p.xy * 2.25 * fit(), (depth - 1.5) / 4.0 * depth * 2.0 - depth, depth);
     }`;
 
   /** Where the rope's surface is: s 0..1 along it, round 0..1 around it. */
@@ -145,86 +184,63 @@ class Scenes {
 
   _build() {
     const gl = this.gl;
-    this._liquid = this._program(
+    this._spikes = this._program(
       `
       in float at;
       uniform float count, pointSize;
-      uniform vec4 drops[${Scenes.DROPS}]; // center and radius
       out vec3 vColor;
       out float vShine;
-      const int DROPS = ${Scenes.DROPS};
+      ${Scenes.MAGNET}
       float chance(float n) {
         return fract(sin(mod(at, 4099.0) * 12.9898 + n * 78.233 + floor(at / 4099.0)) * 43758.5453);
       }
-      // Every drop pulls on the space around it; the liquid's skin is where the
-      // pulls add up to 1, so near neighbours grow a neck and run together
-      float pull(vec3 p, out vec3 normal, out float band) {
-        float sum = 0.0;
-        normal = vec3(0.0);
-        band = 0.0;
-        for (int i = 0; i < DROPS; i++) {
-          vec3 away = p - drops[i].xyz;
-          float near = 1.0 / max(dot(away, away), 1e-4);
-          float part = drops[i].w * drops[i].w * near;
-          part *= sqrt(part);
-          sum += part;
-          normal += away * part * near;
-          band += part * float(i) / float(DROPS - 1);
-        }
-        band /= sum;
-        normal = normalize(normal);
-        return sum;
-      }
       void main() {
-        // Bigger drops get more of the dots
-        float total = 0.0;
-        for (int i = 0; i < DROPS; i++) total += drops[i].w * drops[i].w;
-        float pick = (at + 0.5) / count * total;
-        int own = 0;
-        for (int i = 0; i < DROPS - 1; i++) {
-          pick -= drops[i].w * drops[i].w;
-          if (pick < 0.0) break;
-          own = i + 1;
+        int own = int(mod(at, float(SPIKES)));
+        vec4 it = spikes[own];
+        float band = bands[own];
+        float around = chance(1.0) * 6.28319;
+        bool flying = chance(2.0) < 0.16;
+        vec3 p, normal;
+        float shine, wet = 0.0, size = 1.05 + 1.4 * pow(chance(3.0), 9.0);
+        if (flying) {
+          // A round drop, thrown by the last hit and pulled back down
+          float up = chance(4.0) * 2.0 - 1.0;
+          float ring = sqrt(1.0 - up * up);
+          normal = vec3(cos(around) * ring, up, sin(around) * ring);
+          float t = it.y;
+          float high = it.z * t - 1.9 * t * t;
+          float big = (0.034 + 0.034 * it.w) * smoothstep(0.0, 0.08, t);
+          p = vec3(home(own).x, it.w * 0.78 + high, home(own).y) + normal * big;
+          shine = high > -0.1 ? 0.75 : 0.0;
+        } else {
+          // More dots near the tip, where the spike is steep
+          float away = pow(chance(4.0), 1.35) * REACH;
+          p = skin(own, away, around, normal);
+          float tip = 1.0 - away / REACH;
+          shine = 0.36 + (0.35 + 1.0 * tip) * it.x;
+          size *= 0.85 + 0.6 * it.x * tip;
         }
-
-        float up = chance(1.0) * 2.0 - 1.0;
-        float around = chance(2.0) * 6.28319;
-        float ring = sqrt(1.0 - up * up);
-        vec3 way = vec3(cos(around) * ring, up, sin(around) * ring);
-        vec3 normal;
-        float band, sum;
-        float far = drops[own].w;
-        for (int i = 0; i < 7; i++) {
-          sum = pull(drops[own].xyz + way * far, normal, band);
-          far *= clamp(pow(sum, 0.3), 0.7, 1.35);
-        }
-        vec3 p = drops[own].xyz + way * far;
-        sum = pull(p, normal, band);
-        // Dots that end up inside a neighbour are not on the skin
-        float skin = 1.0 - smoothstep(0.1, 0.4, abs(sum - 1.0));
-
-        // The last half second of its notes runs over each drop
-        float l = level(band * 0.94, 0.01 + (0.5 - 0.5 * way.y) * 0.10);
-        p += normal * (0.010 * sin(p.x * 9.0 + time * 1.1) * sin(p.y * 8.0 - time * 0.9)
-                       + 0.035 * l * l);
-        // Some dots float inside
-        bool inside = chance(3.0) < 0.12;
-        if (inside) p = mix(drops[own].xyz, p, pow(chance(4.0), 0.4) * 0.92);
-
-        float depth = 3.1 + p.z;
-        gl_Position = vec4(p.xy * 2.45 * fit(), 0.0, depth);
-        float facing = -normal.z;
-        // A wet highlight, and a bright rim like the edge of a water drop
-        float gloss = pow(max(dot(normal, normalize(vec3(-0.45, 0.6, -0.75))), 0.0), 22.0);
-        float rim = pow(1.0 - abs(facing), 2.5);
-        float big = 0.8 + 1.3 * pow(chance(5.0), 9.0);
-        gl_PointSize = pointSize * big * (0.85 + 0.7 * l + 0.6 * gloss) * (3.1 / depth);
-        vColor = mix(pure(hue + band * 290.0 + l * 40.0), vec3(1.0), 0.75 * gloss);
-        vShine = 0.20 + 0.70 * l + 0.45 * rim + 0.9 * gloss;
-        vShine *= mix(0.22, 1.0, smoothstep(-0.5, 0.4, facing)) * skin;
-        if (inside) vShine = (0.10 + 0.5 * l) * skin;
+        normal = view(normal);
+        wet = pow(max(dot(normal, normalize(vec3(-0.45, 0.75, -0.6))), 0.0), 14.0);
+        gl_Position = place(view(p));
+        gl_PointSize = pointSize * size * (3.3 / gl_Position.w);
+        vColor = mix(pure(hue + band * 290.0 + it.x * 40.0), vec3(1.0), 0.45 * wet * it.x);
+        vShine = shine * mix(0.35, 1.0, smoothstep(-0.3, 0.6, -normal.z))
+               * mix(0.45, 1.0, smoothstep(4.6, 2.2, gl_Position.w)) + 0.5 * wet * it.x;
       }`,
       Scenes.POINT,
+    );
+    this._magnet = this._program(
+      `
+      in vec2 at;
+      ${Scenes.MAGNET}
+      void main() {
+        vec3 normal;
+        int own = gl_InstanceID;
+        vec3 p = skin(own, at.y * at.y * REACH, at.x * 6.28319, normal);
+        gl_Position = place(view(p - vec3(0.0, 0.02, 0.0)));
+      }`,
+      Scenes.NOTHING,
     );
 
     // The rope's points, and the same rope as a solid that hides what is behind
@@ -258,9 +274,7 @@ class Scenes {
         vec3 normal;
         gl_Position = place(rope(at.x, at.y, 0.9, band, l, normal));
       }`,
-      `
-      out vec4 color;
-      void main() { color = vec4(0.0); }`,
+      Scenes.NOTHING,
     );
 
     this._globe = this._program(
@@ -299,24 +313,9 @@ class Scenes {
       Scenes.POINT,
     );
 
-    // A grid that the vertex shader wraps into the rope
-    const across = 480;
-    const deep = 20;
-    const corners = [];
-    for (let y = 0; y <= deep; y++) {
-      for (let x = 0; x <= across; x++) corners.push(x / across, y / deep);
-    }
-    const index = [];
-    for (let y = 0; y < deep; y++) {
-      for (let x = 0; x < across; x++) {
-        const i = y * (across + 1) + x;
-        index.push(i, i + 1, i + across + 1, i + 1, i + across + 2, i + across + 1);
-      }
-    }
-    this._sheet = this._shape(new Float32Array(corners), 2);
-    this._sheet.count = index.length;
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(index), gl.STATIC_DRAW);
+    // Grids that the vertex shaders wrap into the rope and into one spike
+    this._sheet = this._grid(480, 20);
+    this._cone = this._grid(18, 10);
     this._dots = this._shape(Float32Array.from({ length: Math.max(...Object.values(Scenes.POINTS)) }, (_, i) => i), 1);
     gl.bindVertexArray(null);
 
@@ -329,6 +328,25 @@ class Scenes {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  }
+
+  _grid(across, deep) {
+    const gl = this.gl;
+    const corners = [];
+    for (let y = 0; y <= deep; y++) {
+      for (let x = 0; x <= across; x++) corners.push(x / across, y / deep);
+    }
+    const index = [];
+    for (let y = 0; y < deep; y++) {
+      for (let x = 0; x < across; x++) {
+        const i = y * (across + 1) + x;
+        index.push(i, i + 1, i + across + 1, i + 1, i + across + 2, i + across + 1);
+      }
+    }
+    const { vao } = this._shape(new Float32Array(corners), 2);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(index), gl.STATIC_DRAW);
+    return { vao, count: index.length };
   }
 
   _shape(values, size) {
@@ -344,8 +362,7 @@ class Scenes {
 
   clear() {
     this._bytes.fill(0);
-    this._loud?.fill(0);
-    this._usual?.fill(0);
+    this._heights = null;
     this._stale = true;
   }
 
@@ -405,28 +422,31 @@ class Scenes {
     gl.viewport(0, 0, look.width, look.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (name === "knot") {
-      // Only fills in the depth, so the rope's near side hides its far side
-      this._use(this._solid, look, sound, timeMs);
+    if (name === "spikes") this._raiseSpikes(sound, dtMs);
+    const solid = { spikes: this._magnet, knot: this._solid }[name];
+    if (solid) {
+      // Only fills in the depth, so the near side hides the far side
+      this._use(solid, look, sound, timeMs);
+      if (name === "spikes") this._placeSpikes(solid);
       gl.enable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       gl.colorMask(false, false, false, false);
-      gl.bindVertexArray(this._sheet.vao);
-      gl.drawElements(gl.TRIANGLES, this._sheet.count, gl.UNSIGNED_INT, 0);
+      const { vao, count } = name === "spikes" ? this._cone : this._sheet;
+      gl.bindVertexArray(vao);
+      gl.drawElementsInstanced(
+        gl.TRIANGLES, count, gl.UNSIGNED_INT, 0, name === "spikes" ? Scenes.SPIKES : 1,
+      );
       gl.colorMask(true, true, true, true);
       gl.depthMask(false);
     } else {
       gl.disable(gl.DEPTH_TEST);
     }
 
-    const parts = { sphere: this._globe, liquid: this._liquid, knot: this._knot };
+    const parts = { sphere: this._globe, spikes: this._spikes, knot: this._knot };
     const set = this._use(parts[name], look, sound, timeMs);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    if (name === "liquid") {
-      this._moveDrops(sound, timeMs / 1000, dtMs);
-      gl.uniform4fv(this._liquid.place("drops"), this._drops);
-    }
+    if (name === "spikes") this._placeSpikes(this._spikes);
     const count = Scenes.POINTS[name];
     set("count", count);
     set("pointSize", Math.max(1.6, Math.min(look.width, look.height) / 260));
@@ -436,43 +456,75 @@ class Scenes {
     gl.depthMask(true);
   }
 
-  /** Each drop circles the bass on its own path, further out while it is loud. */
-  _moveDrops({ spectrum, sensitivity }, time, dtMs) {
-    const n = Scenes.DROPS;
-    this._drops ??= new Float32Array(n * 4);
-    this._loud ??= new Float32Array(n);
-    this._usual ??= new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const from = Math.floor((i / n) * Scenes.BANDS);
-      const to = Math.floor(((i + 1) / n) * Scenes.BANDS);
-      let sum = 0;
-      for (let b = from; b < to; b++) sum += (spectrum[b] / 255) ** 2;
-      const level = Math.min(1, Math.sqrt(sum / (to - from)) * sensitivity);
-      // A note that stands out from the last few seconds counts more, so every
-      // drop moves, also those of quieter pitches
-      this._usual[i] += (level - this._usual[i]) * (1 - Math.exp(-dtMs / 3000));
-      const target = Math.min(1, level * 0.75 + Math.max(0, level - this._usual[i]) * 1.8);
-      // Liquid is heavy: quick to be pushed, slow to flow back
-      const tau = target > this._loud[i] ? 80 : 380;
-      this._loud[i] += (target - this._loud[i]) * (1 - Math.exp(-dtMs / tau));
-      const loud = this._loud[i];
-
-      const place = i * 4;
-      if (!i) {
-        this._drops.set([0, 0.04 * Math.sin(time * 0.4), 0, 0.29 + 0.15 * loud], place);
-        continue;
+  /** Bass in the middle, higher pitches further out, left and right alike. */
+  _layOutSpikes() {
+    const n = Scenes.SPIKES;
+    this._heights = new Float32Array(n * 4).fill(9);
+    this._homes = new Float32Array(n * 2);
+    this._pitches = new Float32Array(n);
+    this._low = new Float32Array(n);
+    this._high = new Float32Array(n);
+    const edges = [0.02, 0.08, 0.30, 0.62, 0.97];
+    let i = 0;
+    for (let ring = 0; ring <= Scenes.RINGS; ring++) {
+      for (let k = 0; k < Math.max(1, ring * 6); k++, i++) {
+        // Along the six sides of a hexagon
+        const side = ring ? Math.floor(k / ring) : 0;
+        const along = ring ? (k % ring) / ring : 0;
+        const corner = (s) => [
+          Math.cos((s * Math.PI) / 3) * ring, Math.sin((s * Math.PI) / 3) * ring,
+        ];
+        const [ax, ay] = corner(side);
+        const [bx, by] = corner(side + 1);
+        const x = ax + (bx - ax) * along;
+        const y = ay + (by - ay) * along;
+        this._homes.set([x, y], i * 2);
+        const turn = ring ? Math.abs(Math.atan2(x, y)) / Math.PI : 0.5;
+        this._pitches[i] = edges[ring] + (edges[ring + 1] - edges[ring]) * turn;
+        this._heights[i * 4] = 0;
       }
-      const angle = i * 2.39996 + time * (0.16 + 0.02 * (i % 3));
-      const lean = Math.sin(i * 1.7) * 0.95 + 0.22 * Math.sin(time * 0.31 + i);
-      const out = 0.36 + 0.50 * loud ** 0.85 + 0.05 * Math.sin(time * 0.5 + i * 2);
-      const flat = Math.cos(lean) * out;
-      this._drops.set([
-        Math.cos(angle) * flat * 1.12,
-        Math.sin(lean) * out,
-        Math.sin(angle) * flat,
-        0.115 + 0.10 * loud + 0.03 * Math.sin(i * 5),
-      ], place);
     }
+  }
+
+  /**
+   * Loud, dense music keeps every band high all the time, so a spike shows where
+   * its pitch is between its own quietest and loudest of the last few seconds.
+   */
+  _raiseSpikes({ spectrum, sensitivity }, dtMs) {
+    if (!this._heights) this._layOutSpikes();
+    const ease = 1 - Math.exp(-dtMs / 3500);
+    for (let i = 0; i < Scenes.SPIKES; i++) {
+      const at = this._pitches[i] * (Scenes.BANDS - 1);
+      const b = Math.floor(at);
+      const level =
+        ((spectrum[b] * (1 - at + b) + spectrum[b + 1] * (at - b)) / 255) * sensitivity;
+      this._low[i] = Math.min(level, this._low[i] + (level - this._low[i]) * ease);
+      this._high[i] = Math.max(level, this._high[i] + (level - this._high[i]) * ease);
+      const range = Math.max(0.16, this._high[i] - this._low[i]);
+      const hit = Math.min(1, Math.max(0, level - this._low[i]) / range);
+      const goal = Math.min(1.15, level * (0.22 + 0.95 * hit ** 1.5)) * (i ? 0.92 : 1.3);
+
+      const h = i * 4;
+      const before = this._heights[h];
+      const tau = goal > before ? 28 : 120;
+      const now = before + (goal - before) * (1 - Math.exp(-dtMs / tau));
+      this._heights[h] = now;
+      this._heights[h + 1] += dtMs / 1000;
+      this._climb ??= new Float32Array(Scenes.SPIKES);
+      this._climb[i] = Math.max(0, this._climb[i] * Math.exp(-dtMs / 90) + now - before);
+      if (this._climb[i] > 0.2 && this._heights[h + 1] > 0.7) {
+        this._heights[h + 1] = 0;
+        this._heights[h + 2] = 0.55 + 1.1 * now;
+        this._heights[h + 3] = now;
+        this._climb[i] = 0;
+      }
+    }
+  }
+
+  _placeSpikes({ place }) {
+    this.gl.uniform4fv(place("spikes"), this._heights);
+    this.gl.uniform2fv(place("homes"), this._homes);
+    this.gl.uniform1fv(place("bands"), this._pitches);
   }
 
   /** Switches to a program and gives it the values they all share. */
