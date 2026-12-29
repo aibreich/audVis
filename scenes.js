@@ -5,16 +5,19 @@
  * per moment.
  *
  *   sphere - a globe pushed outward by the sound
- *   galaxy - a spiral disc: bass is the core, treble the rim
+ *   liquid - one drop per pitch range around a pool of bass; loud notes fling
+ *            theirs out, and drops that touch run together
  *   knot   - a rope tied into a three-leaf knot that swells with the sound
  */
 class Scenes {
-  static NAMES = ["sphere", "galaxy", "knot"];
+  static NAMES = ["sphere", "liquid", "knot"];
   static BANDS = 128;
   static ROWS = 160;
   /** Seconds of music visible at once. */
   static SPAN = 5;
-  static POINTS = { sphere: 26000, galaxy: 42000, knot: 42000 };
+  /** Drops in the liquid; the first is the bass. */
+  static DROPS = 9;
+  static POINTS = { sphere: 26000, liquid: 42000, knot: 42000 };
 
   static HELPERS = `#version 300 es
     precision highp float;
@@ -142,56 +145,84 @@ class Scenes {
 
   _build() {
     const gl = this.gl;
-    this._galaxy = this._program(
+    this._liquid = this._program(
       `
       in float at;
       uniform float count, pointSize;
+      uniform vec4 drops[${Scenes.DROPS}]; // center and radius
       out vec3 vColor;
       out float vShine;
+      const int DROPS = ${Scenes.DROPS};
       float chance(float n) {
         return fract(sin(mod(at, 4099.0) * 12.9898 + n * 78.233 + floor(at / 4099.0)) * 43758.5453);
       }
+      // Every drop pulls on the space around it; the liquid's skin is where the
+      // pulls add up to 1, so near neighbours grow a neck and run together
+      float pull(vec3 p, out vec3 normal, out float band) {
+        float sum = 0.0;
+        normal = vec3(0.0);
+        band = 0.0;
+        for (int i = 0; i < DROPS; i++) {
+          vec3 away = p - drops[i].xyz;
+          float near = 1.0 / max(dot(away, away), 1e-4);
+          float part = drops[i].w * drops[i].w * near;
+          part *= sqrt(part);
+          sum += part;
+          normal += away * part * near;
+          band += part * float(i) / float(DROPS - 1);
+        }
+        band /= sum;
+        normal = normalize(normal);
+        return sum;
+      }
       void main() {
-        float a = chance(1.0), b = chance(2.0), c = chance(3.0), d = chance(4.0);
-        float far = pow((at + 0.5) / count, 0.62); // 0 core .. 1 rim
-        bool core = a < 0.10;
-        if (core) far *= 0.22;
-
-        // Three arms, dense in the middle of each and thin between them
-        float off = (b - 0.5) * 2.0;
-        off = sign(off) * pow(abs(off), 2.6) * 1.05;
-        float around = floor(c * 3.0) * 2.0944 + off - 3.1 * log(far + 0.12);
-        float band = far;
-        // The past trails behind each arm
-        float l = level(band, abs(off) * 0.2);
-        // Every bass note travels from the core to the rim
-        float wave = level(0.03, 0.02 + far * 0.34) * (1.0 - 0.55 * far);
-
-        float r = 0.05 + far * 1.28;
-        float puff = (d - 0.5) * 2.0;
-        float thick = 0.03 + 0.12 * exp(-far * far * 14.0);
-        float high = puff * (thick + pow(l, 1.5) * 0.27 + wave * 0.05);
-        high += 0.05 * sin(around * 2.0 + time * 0.4) * far;
-        vec3 p = vec3(cos(around) * r, high, sin(around) * r);
-        if (core) {
-          float up = c * 2.0 - 1.0;
-          float ring = sqrt(1.0 - up * up);
-          p = vec3(cos(b * 6.28319) * ring, up * 0.8, sin(b * 6.28319) * ring) *
-              pow(d, 0.7) * (0.19 + 0.10 * bass + 0.02 * beat);
+        // Bigger drops get more of the dots
+        float total = 0.0;
+        for (int i = 0; i < DROPS; i++) total += drops[i].w * drops[i].w;
+        float pick = (at + 0.5) / count * total;
+        int own = 0;
+        for (int i = 0; i < DROPS - 1; i++) {
+          pick -= drops[i].w * drops[i].w;
+          if (pick < 0.0) break;
+          own = i + 1;
         }
 
-        p.xz = turn(p.xz, -time * 0.10);
-        p.yz = turn(p.yz, -0.72 + sin(time * 0.10) * 0.16);
-        p.xy = turn(p.xy, 0.22 + sin(time * 0.07) * 0.10);
+        float up = chance(1.0) * 2.0 - 1.0;
+        float around = chance(2.0) * 6.28319;
+        float ring = sqrt(1.0 - up * up);
+        vec3 way = vec3(cos(around) * ring, up, sin(around) * ring);
+        vec3 normal;
+        float band, sum;
+        float far = drops[own].w;
+        for (int i = 0; i < 7; i++) {
+          sum = pull(drops[own].xyz + way * far, normal, band);
+          far *= clamp(pow(sum, 0.3), 0.7, 1.35);
+        }
+        vec3 p = drops[own].xyz + way * far;
+        sum = pull(p, normal, band);
+        // Dots that end up inside a neighbour are not on the skin
+        float skin = 1.0 - smoothstep(0.1, 0.4, abs(sum - 1.0));
+
+        // The last half second of its notes runs over each drop
+        float l = level(band * 0.94, 0.01 + (0.5 - 0.5 * way.y) * 0.10);
+        p += normal * (0.010 * sin(p.x * 9.0 + time * 1.1) * sin(p.y * 8.0 - time * 0.9)
+                       + 0.035 * l * l);
+        // Some dots float inside
+        bool inside = chance(3.0) < 0.12;
+        if (inside) p = mix(drops[own].xyz, p, pow(chance(4.0), 0.4) * 0.92);
+
         float depth = 3.1 + p.z;
-        gl_Position = vec4(p.xy * 2.1 * fit(), 0.0, depth);
-        float front = smoothstep(4.6, 2.0, depth);
-        // A few stars are much bigger than the rest
-        float big = 0.8 + 1.5 * pow(chance(5.0), 9.0);
-        gl_PointSize = pointSize * big * (0.75 + 1.1 * l) * (3.1 / depth);
-        vColor = pure(hue + band * 290.0 + l * 40.0);
-        vShine = (0.24 + 1.2 * l + 0.35 * wave) * mix(0.4, 1.0, front);
-        vShine *= core ? 0.45 + 0.5 * bass : mix(1.0, 0.45, abs(off) / 1.05);
+        gl_Position = vec4(p.xy * 2.45 * fit(), 0.0, depth);
+        float facing = -normal.z;
+        // A wet highlight, and a bright rim like the edge of a water drop
+        float gloss = pow(max(dot(normal, normalize(vec3(-0.45, 0.6, -0.75))), 0.0), 22.0);
+        float rim = pow(1.0 - abs(facing), 2.5);
+        float big = 0.8 + 1.3 * pow(chance(5.0), 9.0);
+        gl_PointSize = pointSize * big * (0.85 + 0.7 * l + 0.6 * gloss) * (3.1 / depth);
+        vColor = mix(pure(hue + band * 290.0 + l * 40.0), vec3(1.0), 0.75 * gloss);
+        vShine = 0.20 + 0.70 * l + 0.45 * rim + 0.9 * gloss;
+        vShine *= mix(0.22, 1.0, smoothstep(-0.5, 0.4, facing)) * skin;
+        if (inside) vShine = (0.10 + 0.5 * l) * skin;
       }`,
       Scenes.POINT,
     );
@@ -313,6 +344,8 @@ class Scenes {
 
   clear() {
     this._bytes.fill(0);
+    this._loud?.fill(0);
+    this._usual?.fill(0);
     this._stale = true;
   }
 
@@ -386,10 +419,14 @@ class Scenes {
       gl.disable(gl.DEPTH_TEST);
     }
 
-    const parts = { sphere: this._globe, galaxy: this._galaxy, knot: this._knot };
+    const parts = { sphere: this._globe, liquid: this._liquid, knot: this._knot };
     const set = this._use(parts[name], look, sound, timeMs);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
+    if (name === "liquid") {
+      this._moveDrops(sound, timeMs / 1000, dtMs);
+      gl.uniform4fv(this._liquid.place("drops"), this._drops);
+    }
     const count = Scenes.POINTS[name];
     set("count", count);
     set("pointSize", Math.max(1.6, Math.min(look.width, look.height) / 260));
@@ -397,6 +434,45 @@ class Scenes {
     gl.drawArrays(gl.POINTS, 0, count);
     gl.bindVertexArray(null);
     gl.depthMask(true);
+  }
+
+  /** Each drop circles the bass on its own path, further out while it is loud. */
+  _moveDrops({ spectrum, sensitivity }, time, dtMs) {
+    const n = Scenes.DROPS;
+    this._drops ??= new Float32Array(n * 4);
+    this._loud ??= new Float32Array(n);
+    this._usual ??= new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const from = Math.floor((i / n) * Scenes.BANDS);
+      const to = Math.floor(((i + 1) / n) * Scenes.BANDS);
+      let sum = 0;
+      for (let b = from; b < to; b++) sum += (spectrum[b] / 255) ** 2;
+      const level = Math.min(1, Math.sqrt(sum / (to - from)) * sensitivity);
+      // A note that stands out from the last few seconds counts more, so every
+      // drop moves, also those of quieter pitches
+      this._usual[i] += (level - this._usual[i]) * (1 - Math.exp(-dtMs / 3000));
+      const target = Math.min(1, level * 0.75 + Math.max(0, level - this._usual[i]) * 1.8);
+      // Liquid is heavy: quick to be pushed, slow to flow back
+      const tau = target > this._loud[i] ? 80 : 380;
+      this._loud[i] += (target - this._loud[i]) * (1 - Math.exp(-dtMs / tau));
+      const loud = this._loud[i];
+
+      const place = i * 4;
+      if (!i) {
+        this._drops.set([0, 0.04 * Math.sin(time * 0.4), 0, 0.29 + 0.15 * loud], place);
+        continue;
+      }
+      const angle = i * 2.39996 + time * (0.16 + 0.02 * (i % 3));
+      const lean = Math.sin(i * 1.7) * 0.95 + 0.22 * Math.sin(time * 0.31 + i);
+      const out = 0.36 + 0.50 * loud ** 0.85 + 0.05 * Math.sin(time * 0.5 + i * 2);
+      const flat = Math.cos(lean) * out;
+      this._drops.set([
+        Math.cos(angle) * flat * 1.12,
+        Math.sin(lean) * out,
+        Math.sin(angle) * flat,
+        0.115 + 0.10 * loud + 0.03 * Math.sin(i * 5),
+      ], place);
+    }
   }
 
   /** Switches to a program and gives it the values they all share. */

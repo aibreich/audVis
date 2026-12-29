@@ -36,10 +36,6 @@ class StyleEngine {
       barWidthScale: 1.0,
       barHeightScale: 1.0,
 
-      circlesRadiusScale: 1.0,
-      circlesSizeScale: 1.0,
-      circlesTrailScale: 1.0,
-
       // Subtle rhythmic modulation
       beatEnv: 0,
     };
@@ -139,12 +135,6 @@ class StyleEngine {
     const barHeightScale =
       lerp(0.92, 1.12, energy) * lerp(0.95, 1.05, variability);
 
-    // Circles: larger radius / slower-looking motion for low energy; tighter + sharper for high energy
-    const circlesRadiusScale = lerp(1.18, 0.92, energy);
-    const circlesSizeScale = lerp(1.1, 0.92, energy);
-    const circlesTrailScale =
-      lerp(1.25, 0.85, energy) * lerp(1.1, 0.95, variability);
-
     const bpm = clamp(bpmEstimate || 0, 0, 220);
     const bpmNorm = bpm > 0 ? clamp01((bpm - 70) / 90) : 0.45; // 70..160 -> 0..1
 
@@ -180,10 +170,6 @@ class StyleEngine {
       barSpacingScale: clamp(barSpacingScale, 0.8, 1.2),
       barWidthScale: clamp(barWidthScale, 0.85, 1.2),
       barHeightScale: clamp(barHeightScale, 0.8, 1.25),
-
-      circlesRadiusScale: clamp(circlesRadiusScale, 0.8, 1.35),
-      circlesSizeScale: clamp(circlesSizeScale, 0.8, 1.25),
-      circlesTrailScale: clamp(circlesTrailScale, 0.7, 1.5),
     };
   }
 
@@ -354,15 +340,12 @@ class ScreenPalette {
 const MODES = [
   { id: "lyrics", name: "Lyrics" },
   { id: "sphere", name: "Sphere", scene: true },
-  { id: "galaxy", name: "Galaxy", scene: true },
+  { id: "liquid", name: "Liquid", scene: true },
   { id: "knot", name: "Knot", scene: true },
   { id: "frequency3x", name: "Rain Drops" },
   { id: "frequency4x", name: "Frequency Bars" },
-  { id: "frequency2x", name: "Frequency 2x" },
   { id: "circular", name: "Circular" },
-  { id: "circles", name: "Circles" },
   { id: "audioGeometry", name: "Audio Geometry" },
-  { id: "painter", name: "Painter" },
 ];
 const DEFAULT_MODE = "frequency3x";
 
@@ -421,7 +404,6 @@ class AudioVisualizer {
 
     // Views onto the engine's outputs (same arrays every frame, 0..255 per band)
     this.frequencyData = this.audio.spectrum;
-    this.smoothedFrequencyData = this.audio.smoothSpectrum;
 
     // Rhythm / beat tracking (kept lightweight, no per-frame allocations)
     this.rhythm = this.audio.beat;
@@ -492,59 +474,6 @@ class AudioVisualizer {
     this._agEdgePressureStart = 0.72;
     /** Max inward scale applied to new particle x3d/y3d when edge pressure is 1. */
     this._agSpawnInwardMax = 0.1;
-
-    /**
-     * Painter mode: FFT-driven 3D point-cloud graph (reference-style embedding).
-     * Tune here; global Sensitivity + Hue still apply on top.
-     */
-    this.painterConfig = {
-      nodeCount: 900,
-      spawnPerFrame: 14,
-      spawnOnsetBurst: 9,
-      connectionDensity: 0.92,
-      neighborLookahead: 12,
-      neighborDistBase: 48,
-      /** Multiplier on 3D→screen spread (larger = more open layout). */
-      projectionScale: 7.66,
-      /** Applied to spawned node size and drawn radius. */
-      nodeSizeScale: 1.15,
-      /** Canvas stroke width for graph edges (neighbor + sequential). */
-      lineWidth: 1.85,
-      maxAgeMs: 5200,
-      /** 0 = fixed viewpoint (no slow orbit). Try 0.35–1 for gentle drift. */
-      cameraDriftSpeed: 0,
-      depthIntensity: 1.06,
-      focal: 415,
-      sensitivityMultiplier: 1,
-      marginPct: 0.054,
-      radialKappa: 0.9,
-      innerScale: 1.9,
-      edgePressureAlpha: 0.12,
-      edgePressureStart: 0.72,
-      spawnInwardMax: 0.2,
-      maxLineSegments: 2200,
-    };
-    this._painterCap = this.painterConfig.nodeCount;
-    this._painterRing = null;
-    this._painterHead = 0;
-    this._painterCount = 0;
-    this._painterPrevSpec = null;
-    this._painterCentroidSm = 0.35;
-    this._painterFluxSm = 0;
-    this._painterAmpSm = 0;
-    this._painterPathPhase = 0;
-    this._painterAttract = { x: 0, y: 0, z: 0 };
-    this._painterEdgePressure = 0;
-    const pCap = this._painterCap;
-    this._painterProjSX = new Float32Array(pCap);
-    this._painterProjSY = new Float32Array(pCap);
-    this._painterProjZ = new Float32Array(pCap);
-    this._painterProjA = new Float32Array(pCap);
-    this._painterProjSize = new Float32Array(pCap);
-    this._painterProjR = new Uint8Array(pCap);
-    this._painterProjG = new Uint8Array(pCap);
-    this._painterProjB = new Uint8Array(pCap);
-    this._painterSortIdx = new Array(pCap);
 
     // Drawing runs at up to 60 fps. The classic modes add new particles on a
     // slower tick, so their pace doesn't depend on the screen.
@@ -1023,9 +952,7 @@ class AudioVisualizer {
     this.barRaindropTimers = [];
     this._barPeaks = null;
     this._ringEchoes = null;
-    this._circleTrails = null;
     this._resetAudioGeometry();
-    this._resetPainter();
     if (this.scenes.supported) this.scenes.clear();
   }
 
@@ -1061,14 +988,9 @@ class AudioVisualizer {
     }
     ctx.clearRect(0, 0, w, h);
 
-    // These two have their own camera, so the energy zoom below isn't for them
+    // These have their own camera, so the energy zoom below isn't for them
     if (Scenes.NAMES.includes(this.visualType)) return this.drawScene();
     if (this.visualType === "lyrics") return this.drawLyrics();
-
-    if (this.visualType === "painter" && !this.palette.oled) {
-      ctx.fillStyle = "#0f1014";
-      ctx.fillRect(0, 0, w, h);
-    }
 
     // Continuous, subtle energy scale (no beat/pulse spikes).
     const scale = this.visualScale || 1;
@@ -1084,26 +1006,17 @@ class AudioVisualizer {
       case "circular":
         this.drawCircular();
         break;
-      case "frequency2x":
-        this.drawFrequencyBars2x();
-        break;
       case "frequency3x":
         this.drawFrequencyBars3x();
         break;
       case "frequency4x":
         this.drawFrequencyBars4x();
         break;
-      case "circles":
-        this.drawCircles();
-        break;
       case "audioGeometry":
         this.drawAudioGeometry();
         // Mirrored, like looking into a kaleidoscope
         ctx.scale(-1, 1);
         ctx.drawImage(this.canvas, -w, 0, w, h);
-        break;
-      case "painter":
-        this.drawPainter();
         break;
     }
 
@@ -1303,8 +1216,8 @@ class AudioVisualizer {
   }
 
   /**
-   * All bar modes. Bass is in the middle and pitch rises toward both sides.
-   * config: origin "top", "bottom" or "center"; reach (share of the height a
+   * Both bar modes. Bass is in the middle and pitch rises toward both sides.
+   * config: origin "top" or "center"; reach (share of the height a
    * full bar covers); drops; colorByPitch; shade (0..1, how dark bars start)
    */
   drawBars({ origin, reach, drops = false, colorByPitch = false, shade }) {
@@ -1352,8 +1265,6 @@ class AudioVisualizer {
       for (const x of sides(i)) {
         if (origin === "top") {
           ctx.roundRect(x, -radius, barWidth, length + radius, radius);
-        } else if (origin === "bottom") {
-          ctx.roundRect(x, h - length, barWidth, length + radius, radius);
         } else {
           ctx.roundRect(x, h / 2 - length, barWidth, length * 2, radius);
         }
@@ -1362,13 +1273,11 @@ class AudioVisualizer {
     });
 
     // Darker at the root, so the tips are what glows
-    const root = origin === "top" ? 0 : origin === "bottom" ? h : h / 2;
+    const root = origin === "top" ? 0 : h / 2;
     const depth =
       origin === "center"
         ? ctx.createLinearGradient(0, root - full, 0, root + full)
-        : ctx.createLinearGradient(
-            0, origin === "top" ? full : h - full, 0, root,
-          );
+        : ctx.createLinearGradient(0, full, 0, root);
     depth.addColorStop(0, "rgba(0,0,0,0)");
     depth.addColorStop(origin === "center" ? 0.5 : 1, `rgba(0,0,0,${shade})`);
     if (origin === "center") depth.addColorStop(1, "rgba(0,0,0,0)");
@@ -1396,17 +1305,10 @@ class AudioVisualizer {
       if (peak - length < 3) return;
       ctx.fillStyle = color;
       for (const x of sides(i)) {
-        if (origin === "bottom") ctx.fillRect(x, h - peak - 3, barWidth, 2);
-        else {
-          ctx.fillRect(x, h / 2 - peak - 3, barWidth, 2);
-          ctx.fillRect(x, h / 2 + peak + 1, barWidth, 2);
-        }
+        ctx.fillRect(x, h / 2 - peak - 3, barWidth, 2);
+        ctx.fillRect(x, h / 2 + peak + 1, barWidth, 2);
       }
     });
-  }
-
-  drawFrequencyBars2x() {
-    this.drawBars({ origin: "bottom", reach: 0.8, shade: 0.42 });
   }
 
   /** Rain Drops: bars hang from the top and shed drops */
@@ -1424,496 +1326,12 @@ class AudioVisualizer {
     this.drawBars({ origin: "center", reach: 1 / 3, shade: 0.45 });
   }
 
-  /** One dot per slice of the spectrum, pushed outward, drawing its path. */
-  drawCircles() {
-    const ctx = this.ctx;
-    const data = this.getVizSpectrum();
-    const { width: w, height: h } = this.view;
-    const { circlesRadiusScale, circlesSizeScale } = this.behavior;
-    const reach = Math.min(w, h) * 0.4 * circlesRadiusScale;
-    const count = 64;
-    const length = 16;
-    const turn = this.lastFrameTime * 0.00006;
-
-    this._circleTrails ??= Array.from({ length: count }, () => []);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.lineCap = "round";
-    for (let i = 0; i < count; i++) {
-      // Loudest band in this circle's share, so all of the spectrum is covered
-      const from = Math.floor((i * data.length) / count);
-      const to = Math.floor(((i + 1) * data.length) / count);
-      let level = 0;
-      for (let b = from; b < to; b++) level = Math.max(level, data[b]);
-      const value = Math.min(255, level * this.sensitivity);
-      const loud = value / 255;
-
-      const angle = (i / count) * Math.PI * 2 + turn;
-      const x = w / 2 + Math.cos(angle) * loud * reach;
-      const y = h / 2 + Math.sin(angle) * loud * reach;
-      const size = (loud * 8 + 2) * circlesSizeScale;
-      const trail = this._circleTrails[i];
-      if (this.isTick) {
-        trail.push([x, y]);
-        if (trail.length > length) trail.shift();
-      }
-
-      const hue = this.getHue(value);
-      const color = (alpha) =>
-        this.palette.hsl(hue, 0.7 + loud * 0.2, 0.5 + loud * 0.3, alpha);
-      for (let k = 1; k < trail.length; k++) {
-        const fresh = k / trail.length;
-        const alpha = fresh * fresh * 0.4;
-        if (alpha < this.palette.minAlpha) continue;
-        ctx.strokeStyle = color(alpha);
-        ctx.lineWidth = size * fresh * 1.3;
-        ctx.beginPath();
-        ctx.moveTo(...trail[k - 1]);
-        ctx.lineTo(...trail[k]);
-        ctx.stroke();
-      }
-      ctx.fillStyle = color(1);
-      ctx.shadowColor = color(1);
-      ctx.shadowBlur = loud > 0.4 ? size * 2.5 : 0;
-      ctx.beginPath();
-      ctx.arc(x, y, size, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    }
-    ctx.globalCompositeOperation = "source-over";
-  }
-
   _resetAudioGeometry() {
     this._agHead = 0;
     this._agCount = 0;
     this._agCentroidSm = 0.5;
     this._agAmpSm = 0;
     this._agEdgePressure = 0;
-  }
-
-  _resetPainter() {
-    this._painterHead = 0;
-    this._painterCount = 0;
-    this._painterCentroidSm = 0.35;
-    this._painterFluxSm = 0;
-    this._painterAmpSm = 0;
-    this._painterPathPhase = 0;
-    this._painterAttract = { x: 0, y: 0, z: 0 };
-    this._painterEdgePressure = 0;
-    if (this._painterPrevSpec && this._painterPrevSpec.length > 0) {
-      this._painterPrevSpec.fill(0);
-    }
-  }
-
-  _painterRemapSoftBoundaries(sxArr, syArr, count, w, h) {
-    const pc = this.painterConfig;
-    const marginPct = clamp(pc.marginPct ?? 0.054, 0.02, 0.22);
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const mx = w * marginPct;
-    const my = h * marginPct;
-    const hx = Math.max(w * 0.06, w * 0.5 - mx);
-    const hy = Math.max(h * 0.06, h * 0.5 - my);
-    const kappa = clamp(pc.radialKappa ?? 0.9, 0.45, 1.6);
-    const innerScale = clamp(pc.innerScale ?? 0.9, 0.72, 0.98);
-    const pStart = clamp(pc.edgePressureStart ?? 0.72, 0.35, 0.95);
-    const epAlpha = clamp(pc.edgePressureAlpha ?? 0.12, 0.04, 0.35);
-
-    let maxPress = 0;
-    for (let i = 0; i < count; i++) {
-      const dx = sxArr[i] - cx;
-      const dy = syArr[i] - cy;
-      const ux = dx / hx;
-      const uy = dy / hy;
-      const r = Math.sqrt(ux * ux + uy * uy + 1e-12);
-      if (r > pStart) {
-        const span = Math.max(0.08, 1.05 - pStart);
-        const p = clamp01((r - pStart) / span);
-        if (p > maxPress) maxPress = p;
-      }
-    }
-
-    this._painterEdgePressure +=
-      (maxPress - this._painterEdgePressure) * epAlpha;
-    this._painterEdgePressure = clamp01(this._painterEdgePressure);
-
-    for (let i = 0; i < count; i++) {
-      const dx = sxArr[i] - cx;
-      const dy = syArr[i] - cy;
-      const ux = dx / hx;
-      const uy = dy / hy;
-      const r = Math.sqrt(ux * ux + uy * uy + 1e-12);
-      const rk = r * kappa;
-      const mag =
-        r < 1e-6 ? innerScale : ((1 - Math.exp(-rk)) / rk) * innerScale;
-      sxArr[i] = cx + ux * mag * hx;
-      syArr[i] = cy + uy * mag * hy;
-    }
-  }
-
-  _ensurePainterRing() {
-    if (this._painterRing) return;
-    const cap = this._painterCap;
-    const t0 = performance.now();
-    this._painterRing = new Array(cap);
-    for (let i = 0; i < cap; i++) {
-      this._painterRing[i] = {
-        x3d: 0,
-        y3d: 0,
-        z3d: 0,
-        r: 80,
-        g: 140,
-        b: 220,
-        size: 2,
-        born: t0,
-      };
-    }
-  }
-
-  _painterAllocSlot() {
-    const cap = this._painterCap;
-    if (this._painterCount < cap) {
-      const slot = (this._painterHead + this._painterCount) % cap;
-      this._painterCount++;
-      return slot;
-    }
-    const slot = this._painterHead;
-    this._painterHead = (this._painterHead + 1) % cap;
-    return slot;
-  }
-
-  /** Adds this moment's nodes to the graph. */
-  _growPainter(spec, prev, now, sensMul, w, h) {
-    const pc = this.painterConfig;
-    const ring = this._painterRing;
-    const n = spec.length;
-    let sumMag = 0;
-    let weighted = 0;
-    let sumSq = 0;
-    let flux = 0;
-    for (let i = 0; i < n; i++) {
-      const v = spec[i];
-      sumMag += v;
-      weighted += i * v;
-      sumSq += v * v;
-      const d = v - prev[i];
-      if (d > 0) flux += d * d;
-    }
-    flux = Math.sqrt(flux / n) / 255;
-    const centroidBin = sumMag > 6 ? weighted / sumMag : n * 0.28;
-    const centroidNorm = clamp01(centroidBin / n);
-    const ampRaw = Math.sqrt(sumSq / n) / 255;
-
-    this._painterCentroidSm += (centroidNorm - this._painterCentroidSm) * 0.14;
-    this._painterFluxSm += (flux - this._painterFluxSm) * 0.24;
-    this._painterAmpSm += (ampRaw * sensMul * 1.25 - this._painterAmpSm) * 0.18;
-
-    const c = this._painterCentroidSm;
-    const f = this._painterFluxSm;
-    const a = clamp01(this._painterAmpSm);
-
-    const i1 = (n * 0.12) | 0;
-    const i2 = (n * 0.42) | 0;
-    const i3 = (n * 0.72) | 0;
-    let low = 0;
-    let mid = 0;
-    let high = 0;
-    for (let i = 0; i < i1; i++) low += spec[i];
-    for (let i = i1; i < i2; i++) mid += spec[i];
-    for (let i = i2; i < n; i++) high += spec[i];
-    const lN = low / (low + mid + high + 1e-6);
-    const mN = mid / (low + mid + high + 1e-6);
-    const hN = high / (low + mid + high + 1e-6);
-
-    const beatEnv = this.behavior ? clamp01(this.behavior.beatEnv) : 0;
-    const beatHit = this._beatPending ? 1 : 0;
-    const onset = clamp01(f * 1.85 + beatEnv * 0.45 + beatHit * 0.25);
-
-    const ax = (c - 0.5) * 2.9 + (hN - lN) * 1.05;
-    const ay = (mN - 0.5) * 2.1 + f * 1.35;
-    const az = (lN - hN) * 0.75 + Math.sin(now * 0.0007) * 0.06;
-    this._painterAttract.x += (ax - this._painterAttract.x) * 0.085;
-    this._painterAttract.y += (ay - this._painterAttract.y) * 0.085;
-    this._painterAttract.z += (az - this._painterAttract.z) * 0.065;
-
-    const t = now * 0.001;
-    this._painterPathPhase += 0.018 + f * 0.12 + a * 0.06;
-
-    const peaks = [
-      { i: 0, v: 0 },
-      { i: 0, v: 0 },
-      { i: 0, v: 0 },
-      { i: 0, v: 0 },
-    ];
-    const regions = [
-      [0, i1],
-      [i1, i2],
-      [i2, i3],
-      [i3, n],
-    ];
-    for (let r = 0; r < 4; r++) {
-      let maxI = regions[r][0];
-      let maxV = -1;
-      for (let i = regions[r][0]; i < regions[r][1]; i++) {
-        if (spec[i] > maxV) {
-          maxV = spec[i];
-          maxI = i;
-        }
-      }
-      peaks[r].i = maxI;
-      peaks[r].v = maxV / 255;
-    }
-
-    const small = Math.min(w, h);
-    const mobileTight = small < 520;
-    const spawnBase = Math.max(
-      3,
-      (pc.spawnPerFrame | 0) - (mobileTight ? 4 : 0),
-    );
-    const burst = Math.floor(onset * (pc.spawnOnsetBurst ?? 9) * sensMul);
-    const spawns = clamp(spawnBase + burst, 3, mobileTight ? 18 : 26);
-
-    const inward =
-      1 -
-      clamp(pc.spawnInwardMax ?? 0.1, 0, 0.22) *
-        (this._painterEdgePressure || 0);
-
-    for (let s = 0; s < spawns; s++) {
-      const peak = peaks[s % 4];
-      const u = peak.i / Math.max(1, n - 1);
-      const phase = this._painterPathPhase + s * 0.73 + u * 8.4;
-      const branch = (s % 5) * 0.61;
-      const arc =
-        Math.sin(phase * 0.88 + u * 14.2 + c * 6.28) * (0.55 + f * 1.2);
-      const arc2 = Math.cos(phase * 1.07 + branch) * (0.42 + mN * 0.9);
-
-      let x3d =
-        this._painterAttract.x * 2.9 +
-        (u - 0.5) * 2.55 * sensMul +
-        arc +
-        Math.sin(t * 0.51 + u * 11.1) * 0.48;
-      let y3d =
-        this._painterAttract.y * 2.6 +
-        arc2 +
-        Math.cos(t * 0.44 + f * 10) * 0.52;
-      let z3d =
-        this._painterAttract.z * 2.15 +
-        (u - 0.5) * 1.8 +
-        Math.sin(phase * 1.19) * (0.55 + hN * 0.9);
-
-      x3d += (peak.v - 0.2) * 1.1 * sensMul;
-      y3d += (onset - 0.15) * 0.85;
-      z3d += beatHit * 0.35;
-
-      x3d *= inward;
-      y3d *= inward;
-      z3d *= 1 - (1 - inward) * 0.35;
-
-      const hueBase = (270 - u * 270 + (this.hueOffset || 0)) % 360;
-      const hue = hueBase < 0 ? hueBase + 360 : hueBase;
-      const sat = 0.78 + peak.v * 0.12;
-      const light = 0.42 + peak.v * 0.22 + onset * 0.08;
-      const rgb = this.palette.hslBytes(hue, sat, light);
-      const rr = rgb[0];
-      const gg = rgb[1];
-      const bb = rgb[2];
-
-      const ns = pc.nodeSizeScale ?? 1.55;
-      const size =
-        (0.85 + peak.v * 6.2 * sensMul + onset * 1.05 + beatHit * 0.35) *
-        (0.58 + a * 1) *
-        ns;
-
-      const slot = this._painterAllocSlot();
-      const p = ring[slot];
-      p.x3d = x3d;
-      p.y3d = y3d;
-      p.z3d = z3d;
-      p.r = clamp(rr, 0, 255);
-      p.g = clamp(gg, 0, 255);
-      p.b = clamp(bb, 0, 255);
-      p.size = size;
-      p.born = now;
-    }
-
-    for (let i = 0; i < n; i++) prev[i] = spec[i];
-  }
-
-  drawPainter() {
-    if (!this.canvas || !this.ctx) return;
-    this._ensurePainterRing();
-
-    const ctx = this.ctx;
-    const { width: w, height: h } = this.view;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const pc = this.painterConfig;
-    const cap = this._painterCap;
-    const ring = this._painterRing;
-    const now = performance.now();
-    const sens = Number.isFinite(this.sensitivity) ? this.sensitivity : 1;
-    const sensMul = sens * (pc.sensitivityMultiplier ?? 1);
-    const maxAge = pc.maxAgeMs ?? 5200;
-    const focalBase = (pc.focal ?? 415) * (pc.depthIntensity ?? 1);
-    const maxLines = pc.maxLineSegments ?? 2200;
-
-    const spec = this.smoothedFrequencyData;
-    if (!spec || spec.length < 8) return;
-
-    const n = spec.length;
-    if (!this._painterPrevSpec || this._painterPrevSpec.length !== n) {
-      this._painterPrevSpec = new Float32Array(n);
-    }
-    const prev = this._painterPrevSpec;
-
-    if (this.isTick) this._growPainter(spec, prev, now, sensMul, w, h);
-
-    const count = this._painterCount;
-    if (count < 1) return;
-
-    const head = this._painterHead;
-    const drift = pc.cameraDriftSpeed ?? 1;
-    const rotY = now * 0.000062 * drift;
-    const rotX = now * 0.000038 * drift;
-    const cosY = Math.cos(rotY);
-    const sinY = Math.sin(rotY);
-    const cosX = Math.cos(rotX);
-    const sinX = Math.sin(rotX);
-    const scaleXY = Math.min(w, h) * 0.086 * (pc.projectionScale ?? 1.16);
-
-    const sxArr = this._painterProjSX;
-    const syArr = this._painterProjSY;
-    const zArr = this._painterProjZ;
-    const aArr = this._painterProjA;
-    const sArr = this._painterProjSize;
-    const rArr = this._painterProjR;
-    const gArr = this._painterProjG;
-    const bArr = this._painterProjB;
-    const idxs = this._painterSortIdx;
-
-    for (let k = 0; k < count; k++) {
-      const p = ring[(head + k) % cap];
-      const ageMs = now - p.born;
-      const lifeA = ageMs >= maxAge ? 0 : 1 - ageMs / maxAge;
-
-      let rx = p.x3d * cosY - p.z3d * sinY;
-      let rz = p.x3d * sinY + p.z3d * cosY;
-      let ry = p.y3d;
-      const ry2 = ry * cosX - rz * sinX;
-      rz = ry * sinX + rz * cosX;
-      ry = ry2;
-
-      const zClamped = Math.max(
-        -focalBase * 0.78,
-        Math.min(focalBase * 1.45, rz),
-      );
-      const persp = focalBase / (focalBase + zClamped);
-      sxArr[k] = cx + rx * scaleXY * persp;
-      syArr[k] = cy + ry * scaleXY * persp;
-      zArr[k] = zClamped;
-      const distFade = 0.55 + 0.45 * persp;
-      aArr[k] = lifeA * distFade;
-      sArr[k] = p.size * (0.82 + 0.58 * persp) * distFade;
-      rArr[k] = p.r;
-      gArr[k] = p.g;
-      bArr[k] = p.b;
-    }
-
-    this._painterRemapSoftBoundaries(sxArr, syArr, count, w, h);
-
-    // Recenter after projection + remap: audio-driven 3D bias otherwise pulls the cloud sideways.
-    let meanSx = 0;
-    let meanSy = 0;
-    for (let k = 0; k < count; k++) {
-      meanSx += sxArr[k];
-      meanSy += syArr[k];
-    }
-    const invC = 1 / count;
-    meanSx *= invC;
-    meanSy *= invC;
-    const shiftX = cx - meanSx;
-    const shiftY = cy - meanSy;
-    for (let k = 0; k < count; k++) {
-      sxArr[k] += shiftX;
-      syArr[k] += shiftY;
-    }
-
-    for (let k = 0; k < count; k++) idxs[k] = k;
-    idxs.length = count;
-    idxs.sort((i, j) => zArr[i] - zArr[j]);
-
-    const dens = pc.connectionDensity ?? 0.92;
-    const baseDist = (pc.neighborDistBase ?? 48) / (0.35 + dens * 1.2);
-    const d2Thr = baseDist * baseDist;
-    const neighMax = Math.min(pc.neighborLookahead ?? 12, count - 1);
-    const lw = pc.lineWidth ?? 1.85;
-
-    let lineBudget = maxLines;
-    ctx.lineWidth = lw;
-    // Overlapping light adds up, so busy areas glow
-    ctx.globalCompositeOperation = "lighter";
-
-    for (let u = 0; u < count && lineBudget > 0; u++) {
-      const k = idxs[u];
-      if (aArr[k] < 0.04) continue;
-      const lim = Math.min(k + neighMax, count - 1);
-      for (let j = k + 1; j <= lim; j++) {
-        const dx = sxArr[k] - sxArr[j];
-        const dy = syArr[k] - syArr[j];
-        if (dx * dx + dy * dy > d2Thr) continue;
-        const alpha = Math.min(aArr[k], aArr[j]) * 0.22;
-        if (alpha < 0.028) continue;
-        ctx.strokeStyle = this.palette.link(
-          "210,218,242",
-          rArr[k],
-          gArr[k],
-          bArr[k],
-          alpha,
-        );
-        ctx.beginPath();
-        ctx.moveTo(sxArr[k], syArr[k]);
-        ctx.lineTo(sxArr[j], syArr[j]);
-        ctx.stroke();
-        lineBudget--;
-        if (lineBudget <= 0) break;
-      }
-    }
-
-    if (count > 1) {
-      ctx.lineWidth = lw * 0.92;
-      for (let k = 0; k < count - 1 && lineBudget > 0; k++) {
-        const alpha = Math.min(aArr[k], aArr[k + 1]) * 0.2;
-        if (alpha < 0.03) continue;
-        ctx.strokeStyle = this.palette.link(
-          "190,215,255",
-          rArr[k],
-          gArr[k],
-          bArr[k],
-          alpha,
-        );
-        ctx.beginPath();
-        ctx.moveTo(sxArr[k], syArr[k]);
-        ctx.lineTo(sxArr[k + 1], syArr[k + 1]);
-        ctx.stroke();
-        lineBudget--;
-      }
-    }
-
-    for (let u = 0; u < count; u++) {
-      const k = idxs[u];
-      const alpha = aArr[k];
-      if (alpha < Math.max(0.02, this.palette.minAlpha)) continue;
-      const sz = sArr[k];
-      if (sz < 0.45) continue;
-      ctx.fillStyle = this.palette.rgb(
-        rArr[k],
-        gArr[k],
-        bArr[k],
-        alpha * 0.96,
-      );
-      ctx.beginPath();
-      ctx.arc(sxArr[k], syArr[k], sz * 0.56, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
 
   /**
