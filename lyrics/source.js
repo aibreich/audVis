@@ -292,46 +292,80 @@ class SongLyrics {
       console.warn("Word-timed lyrics lookup failed:", error);
       return [];
     };
-    const askQq = () =>
-      SongLyrics._askBetterLyrics("qq/getLyrics", song).catch(quiet);
-
-    const better = await SongLyrics._askBetterLyrics("getLyrics", song).catch(quiet);
-    if (byWord(better)) {
-      if (hasBlanks(better)) {
-        fillBlanks(better, await SongLyrics._findOnLrclib(song).catch(quiet));
-      }
-      if (hasBlanks(better)) fillBlanks(better, await askQq());
-      return { lines: better, source: "Better Lyrics" };
-    }
-
     let offline = null;
-    const [qq, lrclib] = await Promise.all([
-      askQq(),
+    const found = await Promise.all([
+      SongLyrics._askBetterLyrics("getLyrics", song).catch(quiet),
+      SongLyrics._askBetterLyrics("qq/getLyrics", song).catch(quiet),
       SongLyrics._findOnLrclib(song).catch((error) => {
         offline = error;
         return [];
       }),
     ]);
-    const lines = better.length ? better : lrclib;
-    let source = better.length ? "Better Lyrics" : "LRCLIB";
+    const better = found[0];
+    let lines = better.length ? better : found[2];
+    const helpers = new Set();
+    if (lines.length) {
+      // Libraries sometimes hold a file made for another release, so they check
+      // each other's clock
+      const others = better.length ? [found[1], found[2]] : [found[1]];
+      let shifts = others.map((other) => steadyShift(lines, other));
+      if (shifts.some((by) => Math.abs(by) > 1)) {
+        const more = await SongLyrics._searchLrclib(song).catch(quiet);
+        // The same file is often there under several albums: one vote each
+        const seen = new Set(
+          [found[2], ...(better.length ? [] : [lines])].map(SongLyrics._startsOf),
+        );
+        for (const other of more) {
+          if (seen.has(SongLyrics._startsOf(other))) continue;
+          seen.add(SongLyrics._startsOf(other));
+          shifts.push(steadyShift(lines, other));
+        }
+        const by = voteShift(shifts);
+        if (by) helpers.add("LRCLIB");
+        lines = moveLines(lines, by);
+      }
+    }
+    const onOurClock = (other) => {
+      const by = lines.length ? steadyShift(lines, other) : 0;
+      return Math.abs(by) > 1 ? moveLines(other, -by) : other;
+    };
+    const qq = onOurClock(found[1]);
+    const lrclib = onOurClock(found[2]);
+    const main = better.length ? "Better Lyrics" : "LRCLIB";
+    const answer = (result) => {
+      helpers.delete(main);
+      return { lines: result, source: [main, ...helpers].join(", ") };
+    };
+    const fill = () => {
+      for (const [name, other] of [["LRCLIB", lrclib], ["QQ Music", qq]]) {
+        if (fillBlanks(lines, other)) helpers.add(name);
+      }
+    };
+
+    if (byWord(lines)) {
+      fill();
+      return answer(lines);
+    }
     if (byWord(qq) && !lines.length) return { lines: qq, source: "QQ Music" };
     if (byWord(qq)) {
       // QQ Music knows when words are sung but often mishears them, so it only
       // lends its times, and only if it is about the same song
-      if (better.length && lrclib.length) outvote(lines, qq, lrclib);
+      if (better.length && lrclib.length && outvote(lines, qq, lrclib)) helpers.add("LRCLIB");
       const { pairs, share } = matchWords(lines, qq);
       if (share >= 0.6) {
-        fillBlanks(lines, lrclib);
-        fillBlanks(lines, qq);
+        fill();
         const timed = borrowTimes(lines, pairs);
-        if (byWord(timed)) return { lines: timed, source: `${source}, QQ Music` };
+        if (byWord(timed)) {
+          helpers.add("QQ Music");
+          return answer(timed);
+        }
       }
     }
     const karalyr = await SongLyrics._askKaralyr(song).catch(quiet);
     if (byWord(karalyr)) return { lines: karalyr, source: "Karalyr" };
-    fillBlanks(lines, lrclib);
+    if (fillBlanks(lines, lrclib)) helpers.add("LRCLIB");
     if (!lines.length && offline) throw offline;
-    return { lines, source };
+    return answer(lines);
   }
 
   static async _findOnLrclib({ title, artist, album, duration }) {
@@ -344,7 +378,15 @@ class SongLyrics {
     if (match?.instrumental) return [];
     const lines = SongLyrics._toLines(match);
     if (lines.length) return lines;
+    return (await SongLyrics._searchLrclib({ title, artist, duration }))[0] ?? [];
+  }
 
+  static _startsOf(lines) {
+    return lines.map((line) => line.start.toFixed(1)).join();
+  }
+
+  /** Every version LRCLIB has of a song at this length, closest first. */
+  static async _searchLrclib({ title, artist, duration }) {
     // Looser: without "(feat. ...)", "[Official Video]" or extra artists
     const results = await SongLyrics._askLrclib("search", {
       track_name: title.replace(/\s*[([].*?[)\]]/g, "").trim() || title,
@@ -356,7 +398,7 @@ class SongLyrics {
       // Another edit of the song would drift out of time
       .filter(({ off }) => off <= 4)
       .sort((a, b) => a.off - b.off);
-    return near.length ? SongLyrics._toLines(near[0].r) : [];
+    return near.map(({ r }) => SongLyrics._toLines(r)).filter((lines) => lines.length);
   }
 
   /**

@@ -99,27 +99,79 @@ function matchWords(lines, timed) {
 }
 
 /**
- * How far the other library's lines start behind ours. A steady lateness can be
- * taken out; a wide spread means that its times are careless.
+ * How many seconds later than ours the other library has the same song, or null
+ * if there is no steady difference. A file made for another release can be
+ * seconds off from start to end.
  */
-function lateness(lines, pairs) {
-  const late = lines
-    .filter((line) => pairs.has(line.words[0]))
-    .map((line) => pairs.get(line.words[0]).start - line.start)
-    .sort((a, b) => a - b);
-  const at = (share) => late[Math.round((late.length - 1) * share)] ?? 0;
-  return { usual: at(0.5), spread: at(0.9) - at(0.1) };
+function steadyShift(lines, other) {
+  const opening = (line) => line.words.map((w) => bareWord(w.text)).join("").slice(0, 14);
+  const places = new Map();
+  for (const line of other) {
+    const key = opening(line);
+    places.set(key, [...(places.get(key) ?? []), line.start]);
+  }
+  // A chorus fits in several places, so every line lists all of them, and the
+  // difference that suits the most lines wins
+  const apart = lines.flatMap((line, i) =>
+    (places.get(opening(line)) ?? [])
+      .map((start) => ({ i, by: start - line.start }))
+      .filter(({ by }) => Math.abs(by) < 15),
+  ).sort((a, b) => a.by - b.by);
+  const shared = new Set(apart.map(({ i }) => i)).size;
+  let best = { count: 0 };
+  for (let from = 0; from < apart.length; from++) {
+    const near = apart.slice(from).filter(({ by }) => by <= apart[from].by + 0.8);
+    const count = new Set(near.map(({ i }) => i)).size;
+    if (count > best.count) best = { count, by: near[near.length >> 1].by };
+  }
+  return best.count >= 6 && best.count >= shared * 0.6 ? best.by : null;
 }
 
 /**
- * Gives lines timed as a whole the word times found by matchWords, or returns
- * them unchanged when those times can't be trusted for this song.
+ * How far to move our lines so that they agree with most of the libraries.
+ * It takes two others that agree to overrule ours.
+ * @param {Array<number|null>} shifts steadyShift of each other library
+ */
+function voteShift(shifts) {
+  const votes = shifts.filter((by) => by !== null).sort((a, b) => a - b);
+  const backing = (at) => votes.filter((by) => Math.abs(by - at) <= 0.8);
+  const best = votes
+    .map(backing)
+    .reduce((a, b) => (b.length > a.length ? b : a), []);
+  const by = best[best.length >> 1] ?? 0;
+  const enough = best.length >= 2 && best.length > backing(0).length + 1;
+  return Math.abs(by) > 1 && (enough || (best.length === 2 && !backing(0).length)) ? by : 0;
+}
+
+function moveLines(lines, by) {
+  if (!by) return lines;
+  return lines.map((line) => ({
+    ...line,
+    start: line.start + by,
+    end: line.end + by,
+    words: line.words.map((word) => ({
+      ...word,
+      start: word.start + by,
+      end: word.end + by,
+    })),
+  }));
+}
+
+/**
+ * Gives lines timed as a whole the word times found by matchWords. The lines
+ * themselves stay where the more careful library has them.
  */
 function borrowTimes(lines, pairs) {
-  const { usual, spread } = lateness(lines, pairs);
-  // Measured on real songs: 0.4 to 0.57 where the times were good, 0.74 where
-  // they were clearly off
-  if (spread > 0.65) return lines;
+  const late = lines.map((line) => {
+    const first = pairs.get(line.words[0]);
+    return first ? first.start - line.start : null;
+  });
+  const sorted = late.filter((by) => by !== null).sort((a, b) => a - b);
+  const at = (share) => sorted[Math.round((sorted.length - 1) * share)] ?? 0;
+  const usual = at(0.5);
+  // Measured on real songs: 0.4 to 0.57 where the other library was careful,
+  // 0.74 where its lines started clearly off
+  const careful = at(0.9) - at(0.1) <= 0.65;
   const joined = lines.map((line, index) => {
     const { words } = line;
     const found = words.filter((w) => pairs.has(w)).length;
@@ -127,10 +179,16 @@ function borrowTimes(lines, pairs) {
     if (!line.byLine || found < Math.max(1, words.length / 2)) return line;
 
     const next = lines[index + 1]?.start ?? Infinity;
+    // A line that starts off by its own amount still has the right rhythm, so
+    // it is moved to where we know it starts
+    const off = late[index] !== null && Math.abs(late[index] - usual) <= 1.5
+      ? late[index]
+      : usual;
+    const by = careful && Math.abs(off - usual) <= 0.6 ? usual : off;
     const result = words.map((word) => {
       const times = pairs.get(word);
       if (!times) return { text: word.text };
-      return { text: word.text, start: times.start - usual, end: times.end - usual };
+      return { text: word.text, start: times.start - by, end: times.end - by };
     });
     // Words the other library lacks share the time between their neighbours
     for (let i = 0; i < result.length; i++) {
@@ -163,6 +221,9 @@ function borrowTimes(lines, pairs) {
       if (i) word.start = Math.max(word.start, result[i - 1].start);
       word.end = Math.max(word.end, word.start);
     });
+    // A careless library with a long hole inside a line has it wrong there
+    const holes = result.some((w, i) => i && w.start - result[i - 1].start > 1.2);
+    if (!careful && holes) return line;
     // The libraries disagree too much about this line
     if (Math.abs(result[0].start - line.start) > 0.6) return line;
     return { start: result[0].start, end: result.at(-1).end, words: result };
@@ -170,11 +231,15 @@ function borrowTimes(lines, pairs) {
   return joined.sort((a, b) => a.start - b.start);
 }
 
-/** Puts back blanked-out words ("****") that another library spells out. */
+/**
+ * Puts back blanked-out words ("****") that another library spells out.
+ * @returns {boolean} whether it could help
+ */
 function fillBlanks(lines, others) {
-  if (!hasBlanks(lines) || !others.length) return;
+  if (!hasBlanks(lines) || !others.length) return false;
   const { pairs, share } = matchWords(lines, others);
-  if (share < 0.6) return; // not the same words
+  if (share < 0.6) return false; // not the same words
+  let helped = false;
   const place = new Map(others.flatMap((line) => line.words).map((w, i) => [w, i]));
   const words = lines.flatMap((line) => line.words);
   words.forEach((word, i) => {
@@ -190,32 +255,36 @@ function fillBlanks(lines, others) {
       };
       if (!beside(-1) || !beside(1)) return;
     }
-    swapWord(word, other.text);
+    helped = swapWord(word, other.text) || helped;
   });
+  return helped;
 }
 
 function hasBlanks(lines) {
   return lines.some((line) => line.words.some((w) => w.text.includes("*")));
 }
 
-/** Where two other libraries agree on a word, theirs is taken. */
+/** Where two other libraries agree on a word, theirs is taken; true if any was. */
 function outvote(lines, second, third) {
   const a = matchWords(lines, second);
   const b = matchWords(lines, third);
-  if (a.share < 0.6 || b.share < 0.6) return;
+  if (a.share < 0.6 || b.share < 0.6) return false;
+  let helped = false;
   for (const word of lines.flatMap((line) => line.words)) {
     const [one, two] = [a.pairs.get(word)?.text, b.pairs.get(word)?.text];
     if (!one || !two || two.includes("*")) continue;
     if (bareWord(one) === bareWord(two) && bareWord(two) !== bareWord(word.text)) {
-      swapWord(word, two);
+      helped = swapWord(word, two) || helped;
     }
   }
+  return helped;
 }
 
-/** Changes a word but keeps the punctuation around it. */
+/** Changes a word but keeps the punctuation around it; false if it can't. */
 function swapWord(word, other) {
   const core = other.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}']+$/gu, "");
-  if (/\s/.test(core) || (word.text.includes("*") && core.length < 3)) return;
+  if (/\s/.test(core) || (word.text.includes("*") && core.length < 3)) return false;
   const [, before, after] = word.text.match(/^([^\p{L}\p{N}*]*).*?([^\p{L}\p{N}*]*)$/u);
   word.text = before + core + after;
+  return true;
 }
