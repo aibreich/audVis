@@ -12,7 +12,7 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
   - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
   - **Lyrics**: words appear as they are sung in a 3D space. Stressed words are larger and pull the camera in, strong lines change its angle, and rhymes share a color in rap
-  - **Terrain**, **Tunnel**, **Sphere** (WebGL): the last five seconds of the spectrum as a landscape, a tube and a globe of points
+  - **Sphere**, **Galaxy**, **Knot** (WebGL): a globe, a spiral disc and a knotted rope, each made of thousands of points that the spectrum pushes outward
   - **Rain Drops** (`frequency3x`), **Frequency Bars** (`frequency4x`), **Frequency 2x**
   - **Circular** (ring with echoes), **Circles** (64 dots with trails)
   - **Audio Geometry** (mirrored 3D point thread), **Painter** (3D graph of spectral peaks)
@@ -80,7 +80,7 @@ audVis/
 ├─ index.html            # Main app shell (controls + canvas)
 ├─ audio-engine.js       # Audio capture + analysis (no drawing)
 ├─ script.js             # Render loop, 2D modes, UI
-├─ scenes.js             # WebGL modes: Terrain, Tunnel, Sphere
+├─ scenes.js             # WebGL modes: Sphere, Galaxy, Knot
 ├─ lyrics/
 │  ├─ source.js          # lyrics lookup and parsing, speech recognition
 │  ├─ timing.js          # combines the words of one library with the times of another

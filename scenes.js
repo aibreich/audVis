@@ -1,19 +1,20 @@
 /**
  * The 3D modes, drawn with WebGL onto a hidden canvas that the visualizer then
- * copies to the screen. All three read the same small texture: the spectrum of
- * the last few seconds, one row per moment.
+ * copies to the screen. Each is one object made of thousands of points, and all
+ * read the same small texture: the spectrum of the last few seconds, one row
+ * per moment.
  *
- *   terrain - the spectrum rolls toward the horizon as a mountain range
- *   tunnel  - the same landscape, wrapped into a tube you fly through
- *   sphere  - a globe of points pushed outward by the sound
+ *   sphere - a globe pushed outward by the sound
+ *   galaxy - a spiral disc: bass is the core, treble the rim
+ *   knot   - a rope tied into a three-leaf knot that swells with the sound
  */
 class Scenes {
-  static NAMES = ["terrain", "tunnel", "sphere"];
+  static NAMES = ["sphere", "galaxy", "knot"];
   static BANDS = 128;
   static ROWS = 160;
   /** Seconds of music visible at once. */
   static SPAN = 5;
-  static POINTS = 26000;
+  static POINTS = { sphere: 26000, galaxy: 42000, knot: 42000 };
 
   static HELPERS = `#version 300 es
     precision highp float;
@@ -32,6 +33,63 @@ class Scenes {
       vec3 k = mod(degrees / 60.0 + vec3(0.0, 4.0, 2.0), 6.0);
       vec3 c = clamp(abs(k - 3.0) - 1.0, 0.0, 1.0);
       return mix(vec3(dot(c, vec3(0.333))), c, mix(0.8, 1.0, vivid));
+    }
+    vec2 turn(vec2 p, float a) {
+      return mat2(cos(a), sin(a), -sin(a), cos(a)) * p;
+    }
+    // Keeps the object whole on wide and tall screens
+    vec2 fit() {
+      return aspect > 1.0 ? vec2(1.0 / aspect, 1.0) : vec2(1.0, aspect);
+    }`;
+
+  /** A round, soft point; every mode's points are drawn this way. */
+  static POINT = `
+    in vec3 vColor;
+    in float vShine;
+    out vec4 color;
+    void main() {
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      float ink = smoothstep(1.0, 0.35, d) * vShine;
+      if (ink < 0.03) discard;
+      vec3 c = mix(vColor, vec3(1.0), 0.25 * smoothstep(0.8, 1.0, vShine));
+      color = vec4(c * ink, ink);
+    }`;
+
+  /** Where the rope's surface is: s 0..1 along it, round 0..1 around it. */
+  static ROPE = `
+    vec3 middle(float s) {
+      float t = s * 6.28319;
+      float out3 = 1.0 + 0.44 * cos(3.0 * t);
+      return vec3(out3 * cos(2.0 * t), out3 * sin(2.0 * t), 0.5 * sin(3.0 * t));
+    }
+    vec3 rope(float s, float round, float skin, out float band, out float l,
+              out vec3 normal) {
+      float t = s * 6.28319;
+      // Each leaf runs from bass at its tip to treble where the leaves cross
+      band = pow(abs(fract(s * 3.0 + 0.5) * 2.0 - 1.0), 0.9);
+      float side = abs(round * 2.0 - 1.0);
+      l = level(band, side * 0.16);
+      vec3 along = normalize(middle(s + 0.001) - middle(s - 0.001));
+      vec3 up = vec3(cos(3.0 * t) * cos(2.0 * t), cos(3.0 * t) * sin(2.0 * t), sin(3.0 * t));
+      up = normalize(up - along * dot(up, along));
+      vec3 beside = cross(along, up);
+      float a = round * 6.28319;
+      normal = up * cos(a) + beside * sin(a);
+      float swell = 0.012 * sin(t * 5.0 + time * 0.6);
+      float thick = 0.17 + swell + pow(l, 1.5) * 0.2 + bass * 0.02 + beat * 0.006;
+      vec3 p = middle(s) + normal * thick * skin;
+
+      float spin = time * 0.13;
+      float tilt = 0.5 * sin(time * 0.17);
+      float lean = 0.45 * sin(time * 0.13 + 1.0);
+      p.xy = turn(p.xy, spin); normal.xy = turn(normal.xy, spin);
+      p.yz = turn(p.yz, tilt); normal.yz = turn(normal.yz, tilt);
+      p.xz = turn(p.xz, lean); normal.xz = turn(normal.xz, lean);
+      return p;
+    }
+    vec4 place(vec3 p) {
+      float depth = 4.2 + p.z;
+      return vec4(p.xy * 2.05 * fit(), (depth - 2.0) / 4.5 * depth * 2.0 - depth, depth);
     }`;
 
   constructor() {
@@ -84,80 +142,100 @@ class Scenes {
 
   _build() {
     const gl = this.gl;
-    this._surface = this._program(
+    this._galaxy = this._program(
       `
-      in vec2 at; // x -1..1 across, y 0..1 into the distance
-      uniform float tube;
-      out float vBand, vAge, vLevel;
-      out vec2 vGrid;
-      void main() {
-        float age = at.y;
-        float band = abs(at.x);
-        // The bottom few bands sit in the middle, treble at the sides
-        float l = level(band, age);
-        vBand = band; vAge = age; vLevel = l; vGrid = at;
-        vec3 p;
-        if (tube > 0.5) {
-          // Low notes on the floor, high notes overhead
-          float turn = at.x * 3.14159 + sin(time * 0.11) * 0.5 + age * 0.9;
-          float radius = 1.25 - l * 0.62;
-          float depth = age * 13.0;
-          p = vec3(sin(turn) * radius, -cos(turn) * radius, depth + 0.35);
-          p.x += sin(depth * 0.28 + time * 0.23) * 0.055 * depth;
-          p.y += cos(depth * 0.23 + time * 0.19) * 0.04 * depth;
-          float roll = sin(time * 0.13) * 0.12;
-          p.xy = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * p.xy;
-        } else {
-          float sway = sin(time * 0.09) * 0.16;
-          float height = pow(l, 1.2) * (1.1 + 0.5 * (1.0 - band));
-          p = vec3(at.x * 4.4, height * 1.3 * smoothstep(-0.03, 0.16, age) - 1.75,
-                   age * 8.0 + 1.5);
-          p.xz = mat2(cos(sway), sin(sway), -sin(sway), cos(sway)) *
-                 (p.xz - vec2(0.0, 4.0)) + vec2(0.0, 4.0);
-          float tilt = 0.3;
-          p.yz = mat2(cos(tilt), sin(tilt), -sin(tilt), cos(tilt)) * p.yz;
-          p.y += 0.45;
-        }
-        float lens = tube > 0.5 ? 0.95 : 1.25;
-        vec2 fit = aspect > 1.0 ? vec2(1.0 / aspect, 1.0) : vec2(1.0, aspect);
-        if (tube < 0.5) fit = vec2(1.0 / max(aspect, 0.75), 1.0);
-        gl_Position = vec4(p.xy * lens * fit, p.z * 1.002 - 0.2, p.z);
-        if (tube < 0.5) gl_Position.y += 0.34 * p.z; // horizon above the middle
-      }`,
-      `
-      in float vBand, vAge, vLevel;
-      in vec2 vGrid;
-      uniform float tube, slideRows;
-      out vec4 color;
-      float line(float v, float width) {
-        float w = fwidth(v);
-        float d = abs(fract(v - 0.5) - 0.5);
-        // Far away, lines would merge into a haze: fade them out instead
-        return (1.0 - smoothstep(0.0, w * width, d)) * clamp(1.4 - w * 2.2, 0.0, 1.0);
+      in float at;
+      uniform float count, pointSize;
+      out vec3 vColor;
+      out float vShine;
+      float chance(float n) {
+        return fract(sin(mod(at, 4099.0) * 12.9898 + n * 78.233 + floor(at / 4099.0)) * 43758.5453);
       }
       void main() {
-        // Rows travel with the music instead of standing still
-        float rows = tube > 0.5 ? 44.0 : 64.0;
-        float across = line(vGrid.y * rows + slideRows * rows, 1.9);
-        float along = line(vGrid.x * (tube > 0.5 ? 24.0 : 28.0), 1.2);
-        float loud = smoothstep(0.02, 0.85, vLevel);
-        float ink = across * (0.38 + 1.3 * loud) + along * 0.5 * loud;
-        ink += loud * loud * 0.22;
-        float near = smoothstep(0.0, 0.05, vAge);
-        float far = pow(1.0 - vAge, tube > 0.5 ? 0.9 : 1.1);
-        ink *= near * far;
-        vec3 c = pure(hue + vBand * 290.0 + loud * 25.0);
-        c = mix(c, vec3(1.0), 0.35 * across * smoothstep(0.75, 1.0, vLevel));
-        c *= ink;
-        // Solid black where nothing shines, so ridges hide what is behind them
-        color = vec4(max(c - 0.012 * vivid, 0.0), 1.0);
+        float a = chance(1.0), b = chance(2.0), c = chance(3.0), d = chance(4.0);
+        float far = pow((at + 0.5) / count, 0.62); // 0 core .. 1 rim
+        bool core = a < 0.10;
+        if (core) far *= 0.22;
+
+        // Three arms, dense in the middle of each and thin between them
+        float off = (b - 0.5) * 2.0;
+        off = sign(off) * pow(abs(off), 2.6) * 1.05;
+        float around = floor(c * 3.0) * 2.0944 + off - 3.1 * log(far + 0.12);
+        float band = far;
+        // The past trails behind each arm
+        float l = level(band, abs(off) * 0.2);
+        // Every bass note travels from the core to the rim
+        float wave = level(0.03, 0.02 + far * 0.34) * (1.0 - 0.55 * far);
+
+        float r = 0.05 + far * 1.28;
+        float puff = (d - 0.5) * 2.0;
+        float thick = 0.03 + 0.12 * exp(-far * far * 14.0);
+        float high = puff * (thick + pow(l, 1.5) * 0.27 + wave * 0.05);
+        high += 0.05 * sin(around * 2.0 + time * 0.4) * far;
+        vec3 p = vec3(cos(around) * r, high, sin(around) * r);
+        if (core) {
+          float up = c * 2.0 - 1.0;
+          float ring = sqrt(1.0 - up * up);
+          p = vec3(cos(b * 6.28319) * ring, up * 0.8, sin(b * 6.28319) * ring) *
+              pow(d, 0.7) * (0.19 + 0.10 * bass + 0.02 * beat);
+        }
+
+        p.xz = turn(p.xz, -time * 0.10);
+        p.yz = turn(p.yz, -0.72 + sin(time * 0.10) * 0.16);
+        p.xy = turn(p.xy, 0.22 + sin(time * 0.07) * 0.10);
+        float depth = 3.1 + p.z;
+        gl_Position = vec4(p.xy * 2.1 * fit(), 0.0, depth);
+        float front = smoothstep(4.6, 2.0, depth);
+        // A few stars are much bigger than the rest
+        float big = 0.8 + 1.5 * pow(chance(5.0), 9.0);
+        gl_PointSize = pointSize * big * (0.75 + 1.1 * l) * (3.1 / depth);
+        vColor = pure(hue + band * 290.0 + l * 40.0);
+        vShine = (0.24 + 1.2 * l + 0.35 * wave) * mix(0.4, 1.0, front);
+        vShine *= core ? 0.45 + 0.5 * bass : mix(1.0, 0.45, abs(off) / 1.05);
       }`,
+      Scenes.POINT,
+    );
+
+    // The rope's points, and the same rope as a solid that hides what is behind
+    this._knot = this._program(
+      `
+      in float at;
+      uniform float count, pointSize;
+      out vec3 vColor;
+      out float vShine;
+      ${Scenes.ROPE}
+      void main() {
+        float s = (at + 0.5) / count;
+        float band, l;
+        vec3 normal;
+        vec3 p = rope(s, fract(at * 0.6180340), 1.0, band, l, normal);
+        gl_Position = place(p);
+        float facing = smoothstep(-0.2, 0.9, -normal.z);
+        float front = smoothstep(5.4, 3.0, gl_Position.w);
+        gl_PointSize = pointSize * (0.7 + 1.2 * l) * (4.2 / gl_Position.w);
+        vColor = pure(hue + band * 290.0 + l * 40.0);
+        vShine = (0.34 + 1.2 * l) * mix(0.25, 1.0, facing) * mix(0.3, 1.0, front);
+      }`,
+      Scenes.POINT,
+    );
+    this._solid = this._program(
+      `
+      in vec2 at;
+      ${Scenes.ROPE}
+      void main() {
+        float band, l;
+        vec3 normal;
+        gl_Position = place(rope(at.x, at.y, 0.9, band, l, normal));
+      }`,
+      `
+      out vec4 color;
+      void main() { color = vec4(0.0); }`,
     );
 
     this._globe = this._program(
       `
       in float at;
-      uniform float count, dot;
+      uniform float count, pointSize;
       out vec3 vColor;
       out float vShine;
       void main() {
@@ -178,37 +256,24 @@ class Scenes {
         vec3 p = n * r;
 
         float a = time * 0.16, b = 0.38 + sin(time * 0.11) * 0.18;
-        p.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xz;
-        p.yz = mat2(cos(b), sin(b), -sin(b), cos(b)) * p.yz;
+        p.xz = turn(p.xz, a);
+        p.yz = turn(p.yz, b);
         float depth = 3.1 + p.z;
-        vec2 fit = aspect > 1.0 ? vec2(1.0 / aspect, 1.0) : vec2(1.0, aspect);
-        gl_Position = vec4(p.xy * 1.95 * fit, 0.0, depth);
+        gl_Position = vec4(p.xy * 1.95 * fit(), 0.0, depth);
         float front = smoothstep(4.1, 2.1, depth);
-        gl_PointSize = dot * (0.7 + 1.5 * l) * (3.1 / depth);
+        gl_PointSize = pointSize * (0.7 + 1.5 * l) * (3.1 / depth);
         vColor = pure(hue + band * 290.0 + l * 40.0);
         vShine = (0.26 + 1.1 * l) * mix(0.15, 1.0, front);
       }`,
-      `
-      in vec3 vColor;
-      in float vShine;
-      out vec4 color;
-      void main() {
-        float d = length(gl_PointCoord - 0.5) * 2.0;
-        float ink = smoothstep(1.0, 0.35, d) * vShine;
-        if (ink < 0.03) discard;
-        vec3 c = mix(vColor, vec3(1.0), 0.25 * smoothstep(0.8, 1.0, vShine));
-        color = vec4(c * ink, ink);
-      }`,
+      Scenes.POINT,
     );
 
-    // A sheet of strips across the bands and back in time
-    const across = Scenes.BANDS * 2;
-    const deep = Scenes.ROWS * 2;
+    // A grid that the vertex shader wraps into the rope
+    const across = 480;
+    const deep = 20;
     const corners = [];
     for (let y = 0; y <= deep; y++) {
-      for (let x = 0; x <= across; x++) {
-        corners.push((x / across) * 2 - 1, y / deep);
-      }
+      for (let x = 0; x <= across; x++) corners.push(x / across, y / deep);
     }
     const index = [];
     for (let y = 0; y < deep; y++) {
@@ -221,7 +286,7 @@ class Scenes {
     this._sheet.count = index.length;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(index), gl.STATIC_DRAW);
-    this._dots = this._shape(Float32Array.from({ length: Scenes.POINTS }, (_, i) => i), 1);
+    this._dots = this._shape(Float32Array.from({ length: Math.max(...Object.values(Scenes.POINTS)) }, (_, i) => i), 1);
     gl.bindVertexArray(null);
 
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -275,7 +340,6 @@ class Scenes {
     while (this._slide >= 1) {
       this._slide -= 1;
       this._row = (this._row + 1) % ROWS;
-      this._passed = ((this._passed ?? 0) + 1) % (ROWS - 2);
       write();
     }
     write();
@@ -305,11 +369,39 @@ class Scenes {
     }
     this._remember(sound.spectrum, sound.sensitivity, dtMs);
 
-    const globe = name === "sphere";
-    const { program, place } = globe ? this._globe : this._surface;
     gl.viewport(0, 0, look.width, look.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (name === "knot") {
+      // Only fills in the depth, so the rope's near side hides its far side
+      this._use(this._solid, look, sound, timeMs);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      gl.colorMask(false, false, false, false);
+      gl.bindVertexArray(this._sheet.vao);
+      gl.drawElements(gl.TRIANGLES, this._sheet.count, gl.UNSIGNED_INT, 0);
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(false);
+    } else {
+      gl.disable(gl.DEPTH_TEST);
+    }
+
+    const parts = { sphere: this._globe, galaxy: this._galaxy, knot: this._knot };
+    const set = this._use(parts[name], look, sound, timeMs);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const count = Scenes.POINTS[name];
+    set("count", count);
+    set("pointSize", Math.max(1.6, Math.min(look.width, look.height) / 260));
+    gl.bindVertexArray(this._dots.vao);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.bindVertexArray(null);
+    gl.depthMask(true);
+  }
+
+  /** Switches to a program and gives it the values they all share. */
+  _use({ program, place }, look, sound, timeMs) {
+    const gl = this.gl;
     gl.useProgram(program);
     const set = (key, value) => gl.uniform1f(place(key), value);
     set("newest", this._row);
@@ -322,23 +414,6 @@ class Scenes {
     set("energy", sound.energy);
     set("bass", sound.bass);
     set("beat", sound.beat);
-
-    if (globe) {
-      gl.disable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE);
-      set("count", Scenes.POINTS);
-      set("dot", Math.max(1.6, Math.min(look.width, look.height) / 260));
-      gl.bindVertexArray(this._dots.vao);
-      gl.drawArrays(gl.POINTS, 0, Scenes.POINTS);
-    } else {
-      gl.enable(gl.DEPTH_TEST);
-      gl.disable(gl.BLEND);
-      set("tube", name === "tunnel" ? 1 : 0);
-      set("slideRows", -((this._passed ?? 0) + this._slide) / (Scenes.ROWS - 2));
-      gl.bindVertexArray(this._sheet.vao);
-      gl.drawElements(gl.TRIANGLES, this._sheet.count, gl.UNSIGNED_INT, 0);
-    }
-    gl.bindVertexArray(null);
+    return set;
   }
 }

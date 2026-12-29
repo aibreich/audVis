@@ -353,9 +353,9 @@ class ScreenPalette {
 /** Every mode, in menu order. `scene` modes are drawn by scenes.js. */
 const MODES = [
   { id: "lyrics", name: "Lyrics" },
-  { id: "terrain", name: "Terrain", scene: true },
-  { id: "tunnel", name: "Tunnel", scene: true },
   { id: "sphere", name: "Sphere", scene: true },
+  { id: "galaxy", name: "Galaxy", scene: true },
+  { id: "knot", name: "Knot", scene: true },
   { id: "frequency3x", name: "Rain Drops" },
   { id: "frequency4x", name: "Frequency Bars" },
   { id: "frequency2x", name: "Frequency 2x" },
