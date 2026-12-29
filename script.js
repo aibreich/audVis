@@ -42,9 +42,6 @@ class StyleEngine {
 
       // Subtle rhythmic modulation
       beatEnv: 0,
-
-      // Optional recommendation (no auto-switch by default)
-      recommendedVisualType: "frequency3x",
     };
 
     // Tunables (kept conservative to avoid jitter)
@@ -89,7 +86,7 @@ class StyleEngine {
     const beatDecayPerMs = 0.0016; // ~0.6s to fade from 1 -> 0
     this._beatEnv = Math.max(0, this._beatEnv - dtMs * beatDecayPerMs);
 
-    // Discrete labels with hysteresis (used only for profile string + recommendations)
+    // Discrete labels with hysteresis (used only for the profile string)
     this._energyLabel = this._hysteresisEnergyLabel(
       this.energy,
       this._energyLabel,
@@ -123,14 +120,6 @@ class StyleEngine {
     for (const k in target) {
       this.out[k] += (target[k] - this.out[k]) * this._alphaOutputs;
     }
-
-    // Discrete recommendation (smoothed by using conservative switching rules)
-    this.out.recommendedVisualType = this._recommendMode({
-      energyLabel: this._energyLabel,
-      variabilityLabel: this._variabilityLabel,
-      bandLabel,
-      bpmEstimate,
-    });
 
     // Expose beat envelope for subtle modulation
     this.out.beatEnv = this._beatEnv;
@@ -196,16 +185,6 @@ class StyleEngine {
       circlesSizeScale: clamp(circlesSizeScale, 0.8, 1.25),
       circlesTrailScale: clamp(circlesTrailScale, 0.7, 1.5),
     };
-  }
-
-  _recommendMode({ energyLabel, variabilityLabel, bandLabel, bpmEstimate }) {
-    // Conservative, "suggestion-only" recommendations.
-    // Avoid rapid changes: recommendation itself is not auto-applied unless user enables it.
-    if (energyLabel === "low" && variabilityLabel === "smooth")
-      return "circles";
-    if (energyLabel === "high" && variabilityLabel === "fast")
-      return "frequency3x";
-    return "frequency4x";
   }
 
   _hysteresisEnergyLabel(x, prev) {
@@ -366,8 +345,55 @@ class ScreenPalette {
   /** Graph links: pale on a standard screen, the node's own color on OLED. */
   link(pale, r, g, b, alpha) {
     return this.oled
-      ? this.rgb(r, g, b, Math.min(1, alpha * 2.2))
+      ? this.rgb(r, g, b, Math.min(1, alpha * 1.15))
       : `rgba(${pale},${alpha})`;
+  }
+}
+
+/** Every mode, in menu order. `scene` modes are drawn by scenes.js. */
+const MODES = [
+  { id: "lyrics", name: "Lyrics" },
+  { id: "terrain", name: "Terrain", scene: true },
+  { id: "tunnel", name: "Tunnel", scene: true },
+  { id: "sphere", name: "Sphere", scene: true },
+  { id: "frequency3x", name: "Rain Drops" },
+  { id: "frequency4x", name: "Frequency Bars" },
+  { id: "frequency2x", name: "Frequency 2x" },
+  { id: "circular", name: "Circular" },
+  { id: "circles", name: "Circles" },
+  { id: "audioGeometry", name: "Audio Geometry" },
+  { id: "painter", name: "Painter" },
+];
+const DEFAULT_MODE = "frequency3x";
+
+/** A made-up beat, so modes can be tried before any sound is connected. */
+class PreviewSignal {
+  fill(audio, timestampMs) {
+    const t = timestampMs / 1000;
+    const beat = t * 1.5;
+    const kick = Math.exp(-(beat % 1) * 5);
+    const snare = Math.exp(-((beat + 1) % 2) * 6);
+    const hat = Math.exp(-((beat * 2) % 1) * 7);
+    const n = audio.spectrum.length;
+    for (let i = 0; i < n; i++) {
+      const x = i / (n - 1);
+      const notes =
+        Math.max(0, Math.sin(x * 34 + Math.sin(t * 0.7) * 2)) *
+        Math.max(0, Math.sin(x * 9 - t * 0.9));
+      const level =
+        (0.45 + kick * 0.5) * Math.exp(-((x * 8) ** 2)) +
+        (0.34 + 0.55 * notes + snare * 0.25) * Math.exp(-((x - 0.35) ** 2) * 9) +
+        (0.3 + hat * 0.4 + notes * 0.3) * Math.max(0, x - 0.4) * 1.5;
+      const value = 235 * clamp01(level);
+      audio.spectrum[i] += (value - audio.spectrum[i]) * 0.3;
+      audio.smoothSpectrum[i] += (value - audio.smoothSpectrum[i]) * 0.1;
+    }
+    audio.bands.lowNorm = 0.3 + kick * 0.5;
+    audio.bands.midNorm = 0.35 + snare * 0.3;
+    audio.bands.highNorm = 0.2 + hat * 0.3;
+    audio.bands.combinedNorm = 0.35 + kick * 0.25;
+    audio.beat.beatDetected = Math.floor(beat) !== this._lastBeat;
+    this._lastBeat = Math.floor(beat);
   }
 }
 
@@ -381,8 +407,17 @@ class AudioVisualizer {
     this.canvas = document.getElementById("visualizer");
     this.ctx = ScreenPalette.openContext(this.canvas);
     this.palette = new ScreenPalette(this.ctx);
-    this.canvas.width = 1400;
-    this.canvas.height = 800;
+    /** Drawing area in CSS pixels; the canvas itself has more on sharp screens */
+    this.view = { width: 0, height: 0 };
+    this.pixelRatio = 1;
+
+    this.scenes = new Scenes();
+    this.lyrics = new LyricsStage(this.palette);
+    this.lyricsFeed = new LyricsFeed(this.lyrics, (message) =>
+      this.updateStatus(message),
+    );
+    /** Set until sound is first connected */
+    this.preview = new PreviewSignal();
 
     // Views onto the engine's outputs (same arrays every frame, 0..255 per band)
     this.frequencyData = this.audio.spectrum;
@@ -405,17 +440,11 @@ class AudioVisualizer {
     this.sensitivity = 1.0;
     // Hue offset (0..360) to rotate the global rainbow palette
     this.hueOffset = 200;
-    this.visualType = "frequency3x";
+    this.visualType = DEFAULT_MODE;
     this._lastVisualType = this.visualType;
-
-    // Fullscreen mode properties
-    this.isFullscreen = false;
-    this.uiTimeout = null;
-    this.uiHideDelay = 2000; // Hide UI after 2 seconds of no mouse movement
 
     // Raindrop effect properties for Frequency 3x
     this.raindrops = [];
-    this.lastRaindropTime = 0;
     this.raindropInterval = 200; // Create raindrop every 200ms when bars are active (increased from 100ms)
     this.barRaindropTimers = []; // Individual timers for each bar position
 
@@ -517,16 +546,17 @@ class AudioVisualizer {
     this._painterProjB = new Uint8Array(pCap);
     this._painterSortIdx = new Array(pCap);
 
-    // Performance controls
-    this.targetFPS = 45; // reduce FPS for lower resource usage
+    // Drawing runs at up to 60 fps. The classic modes add new particles on a
+    // slower tick, so their pace doesn't depend on the screen.
+    this.targetFPS = 60;
+    this.tickMs = 1000 / 30;
     this.lastFrameTime = 0;
+    this._lastTickTime = 0;
+    /** Length of this frame, in ticks */
+    this.step = 1;
+    this.isTick = true;
     // Debounced preference writes (sliders can fire dozens of events per second).
     this._prefsSaveTimer = null;
-
-    // Optional: auto mode switching (disabled by default; recommendation-only unless enabled)
-    this.autoModeSwitch = false;
-    this._lastAutoSwitchTs = 0;
-    this._autoSwitchCooldownMs = 14000; // slow transitions only
 
     this._debugMenuVisible = false;
 
@@ -534,89 +564,149 @@ class AudioVisualizer {
     this.extensionTabId = AudioCapture.extensionTabId;
     document.body.classList.toggle("extension", this.extensionTabId !== null);
 
-    this.init();
-    this.loadUserPreferences(); // Load saved preferences
-    this.updateButtonStates(); // Initialize button states
-    if (this.extensionTabId !== null) this.startExtensionTab();
-  }
-
-  init() {
+    this.setupModes();
     this.setupEventListeners();
     this.setupCanvas();
+    this.loadUserPreferences();
+    this.updateButtonStates();
+    if (this.extensionTabId !== null) this.startExtensionTab();
+    this.startVisualization();
+  }
+
+  setupModes() {
+    const list = document.getElementById("modes");
+    this.modes = MODES.filter((m) => !m.scene || this.scenes.supported);
+    for (const { id, name } of this.modes) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "mode";
+      input.value = id;
+      input.addEventListener("change", () => {
+        this.setMode(id);
+        this.saveUserPreferences();
+      });
+      const text = document.createElement("span");
+      text.textContent = name;
+      label.append(input, text);
+      list.append(label);
+    }
+  }
+
+  setMode(id) {
+    const mode = this.modes.find((m) => m.id === id) ? id : DEFAULT_MODE;
+    this.visualType = mode;
+    const input = document.querySelector(`#modes input[value="${mode}"]`);
+    input.checked = true;
+    input.parentElement.scrollIntoView({ block: "nearest", inline: "center" });
+    document.body.classList.toggle("lyrics-mode", mode === "lyrics");
+    this.updateLyricsFeed();
+  }
+
+  /** Lyrics are only looked up, or listened for, while their mode is open. */
+  updateLyricsFeed() {
+    if (this.visualType !== "lyrics") {
+      this.lyricsFeed.close();
+      if (this.isPlaying) this.updateStatus(this._activeMessage);
+      return;
+    }
+    this.lyrics.prepare();
+    if (this.isPlaying) {
+      this.lyricsFeed.open({
+        tabId: this.extensionTabId,
+        track: this.audio.stream.getAudioTracks()[0],
+      });
+    } else {
+      this.lyricsFeed.close();
+      if (this.preview) this.lyrics.setLines(LyricsStage.sampleLines());
+    }
   }
 
   setupEventListeners() {
-    document
-      .getElementById("startBtn")
-      .addEventListener("click", () =>
-        this.extensionTabId !== null
-          ? this.startExtensionTab()
-          : this.startMicrophone(),
-      );
-    document
-      .getElementById("screenShareBtn")
-      .addEventListener("click", () => this.startScreenShare());
-    document
-      .getElementById("stopBtn")
-      .addEventListener("click", () => this.stopVisualizer());
-    document
-      .getElementById("fullscreenBtn")
-      .addEventListener("click", () => this.toggleFullscreen());
-    document
-      .getElementById("resetPreferencesBtn")
-      .addEventListener("click", () => this.clearUserPreferences());
-    document.getElementById("visualType").addEventListener("change", (e) => {
-      this.visualType = e.target.value;
-      this.saveUserPreferences(); // Save preference
-    });
-    document.getElementById("screenType").addEventListener("change", (e) => {
+    const on = (id, type, handler) =>
+      document.getElementById(id).addEventListener(type, handler);
+
+    on("startBtn", "click", () =>
+      this.extensionTabId !== null
+        ? this.startExtensionTab()
+        : this.startMicrophone(),
+    );
+    on("screenShareBtn", "click", () => this.startScreenShare());
+    on("stopBtn", "click", () => this.stopVisualizer());
+    on("fullscreenBtn", "click", () => this.toggleFullscreen());
+    on("resetPreferencesBtn", "click", () => this.clearUserPreferences());
+    on("screenType", "change", (e) => {
       this.setScreenType(e.target.value);
       this.saveUserPreferences();
     });
-    document.getElementById("sensitivity").addEventListener("input", (e) => {
-      this.sensitivity = parseFloat(e.target.value);
-      const sensitivityValue = document.getElementById("sensitivityValue");
-      if (sensitivityValue) {
-        sensitivityValue.textContent = this.sensitivity.toFixed(1);
-      }
-      // Debounce saves to keep UI responsive while dragging.
-      this.scheduleSaveUserPreferences();
+    on("rhymeMode", "change", (e) => {
+      this.lyrics.rhymeMode = e.target.value;
+      this.saveUserPreferences();
     });
-    const hueSlider = document.getElementById("hueOffset");
-    if (hueSlider) {
-      hueSlider.addEventListener("input", (e) => {
-        const v = parseInt(e.target.value, 10);
-        this.hueOffset = Number.isFinite(v) ? v : 200;
-        const hueValue = document.getElementById("hueOffsetValue");
-        if (hueValue) hueValue.textContent = String(this.hueOffset);
-        // Debounce saves to keep UI responsive while dragging.
+    for (const id of ["sensitivity", "hueOffset", "lyricsOffset"]) {
+      on(id, "input", (e) => {
+        this.setSlider(id, Number(e.target.value));
         this.scheduleSaveUserPreferences();
       });
     }
 
-    // Handle window resize
-    window.addEventListener("resize", () => this.handleResize());
-
-    // Handle fullscreen resize
-    window.addEventListener("resize", () => {
-      if (this.isFullscreen) {
-        this.canvas.width = window.innerWidth;
-        this.canvas.height = window.innerHeight;
+    const settings = document.getElementById("settings");
+    const settingsBtn = document.getElementById("settingsBtn");
+    const showSettings = (open) => {
+      settings.hidden = !open;
+      settingsBtn.setAttribute("aria-expanded", String(open));
+    };
+    settingsBtn.addEventListener("click", () => showSettings(settings.hidden));
+    document.addEventListener("pointerdown", (e) => {
+      if (!settings.contains(e.target) && !settingsBtn.contains(e.target)) {
+        showSettings(false);
       }
     });
 
-    const debugMenuEl = document.getElementById("debugMenu");
-    const debugCloseBtn = debugMenuEl?.querySelector(".debug-menu-close");
-    if (debugCloseBtn) {
-      debugCloseBtn.addEventListener("click", () =>
-        this.setDebugMenuVisible(false),
-      );
+    new ResizeObserver(() => this.setupCanvas()).observe(this.canvas);
+    // Moving to a monitor with another pixel density doesn't resize the canvas
+    window.addEventListener("resize", () => this.setupCanvas());
+
+    for (const type of ["pointermove", "pointerdown", "keydown", "focusin"]) {
+      document.addEventListener(type, () => this.wakeControls());
     }
-    document.addEventListener(
-      "keydown",
-      (e) => this.onDebugMenuKeydown(e),
-      true,
-    );
+    document
+      .querySelector(".debug-menu-close")
+      .addEventListener("click", () => this.setDebugMenuVisible(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !settings.hidden) {
+        showSettings(false);
+        settingsBtn.focus();
+        return;
+      }
+      this.onKeydown(e);
+    });
+  }
+
+  /** Shows the controls, then hides them again once the pointer rests. */
+  wakeControls() {
+    document.body.classList.remove("idle");
+    clearTimeout(this._idleTimer);
+    this._idleTimer = setTimeout(() => {
+      const busy =
+        !this.isPlaying ||
+        !document.getElementById("settings").hidden ||
+        document.querySelector("#dock :focus-visible");
+      if (!busy) document.body.classList.add("idle");
+    }, 2500);
+  }
+
+  setSlider(id, value) {
+    if (id === "sensitivity") this.sensitivity = value;
+    else if (id === "hueOffset") this.hueOffset = value;
+    else this.lyrics.offset = value;
+    document.getElementById(id).value = String(value);
+    document.getElementById(`${id}Value`).textContent =
+      id === "hueOffset"
+        ? String(value)
+        : id === "sensitivity"
+          ? value.toFixed(1)
+          : `${value > 0 ? "+" : ""}${value.toFixed(1)}s`;
   }
 
   /** @param {string} type "standard", or "oled" (also used for anything else) */
@@ -626,27 +716,6 @@ class AudioVisualizer {
     document.body.classList.toggle("oled", oled);
     const select = document.getElementById("screenType");
     if (select) select.value = oled ? "oled" : "standard";
-  }
-
-  _isTextEntryTarget(el) {
-    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-    if (el.isContentEditable) return true;
-    const tag = el.tagName;
-    if (tag === "TEXTAREA" || tag === "SELECT") return true;
-    if (tag === "INPUT") {
-      const type = (el.getAttribute("type") || "text").toLowerCase();
-      const textTypes = new Set([
-        "text",
-        "search",
-        "email",
-        "url",
-        "tel",
-        "password",
-        "number",
-      ]);
-      return textTypes.has(type);
-    }
-    return false;
   }
 
   setDebugMenuVisible(visible) {
@@ -664,18 +733,23 @@ class AudioVisualizer {
     this.setDebugMenuVisible(!this._debugMenuVisible);
   }
 
-  onDebugMenuKeydown(e) {
+  onKeydown(e) {
     if (this._debugMenuVisible && e.key === "Escape") {
       this.setDebugMenuVisible(false);
-      e.preventDefault();
-      e.stopPropagation();
       return;
     }
-    if (e.key !== "d" && e.key !== "D") return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (this._isTextEntryTarget(e.target)) return;
-    e.preventDefault();
-    this.toggleDebugMenu();
+    if (e.target instanceof Element && e.target.closest("input, select")) return;
+    const key = e.key.toLowerCase();
+    if (key === "d") this.toggleDebugMenu();
+    else if (key === "f") this.toggleFullscreen();
+    else if (key === "arrowright" || key === "arrowleft") {
+      const at = this.modes.findIndex((m) => m.id === this.visualType);
+      const by = key === "arrowright" ? 1 : -1;
+      const count = this.modes.length;
+      this.setMode(this.modes[(at + by + count) % count].id);
+      this.saveUserPreferences();
+    }
   }
 
   updateDebugMenuReadout() {
@@ -691,7 +765,7 @@ class AudioVisualizer {
 
     const lines = [
       `visual: ${this.visualType}`,
-      `canvas: ${this.canvas?.width ?? 0}×${this.canvas?.height ?? 0}`,
+      `canvas: ${this.canvas.width}×${this.canvas.height} (${this.pixelRatio}x)`,
       `screen: ${this.palette.oled ? "OLED" : "standard"}, ${
         this.palette.wide ? "wide color (P3)" : "sRGB color"
       }`,
@@ -710,7 +784,7 @@ class AudioVisualizer {
       ]
         .map((v) => v.toFixed(2))
         .join(" / ")}`,
-      `fullscreen: ${this.isFullscreen ? "yes" : "no"}`,
+      `lyrics: ${this.lyrics.lines.length} lines${this.lyrics.isRap ? ", rap" : ""}`,
     ];
     readout.textContent = lines.join("\n");
   }
@@ -725,50 +799,28 @@ class AudioVisualizer {
     }, delayMs);
   }
 
+  /** Matches the canvas to its size on the page and the screen's sharpness. */
   setupCanvas() {
-    // Set canvas size based on container and device
-    const container = this.canvas.parentElement;
-    if (!container) return;
-
-    const rect = container.getBoundingClientRect();
-    const isMobile = window.innerWidth <= 768;
-
-    if (isMobile) {
-      // Mobile-first sizing
-      this.canvas.width = rect.width - 20; // Full width minus padding
-      this.canvas.height = Math.min(window.innerHeight * 0.5, 400); // 50% of viewport height, max 400px
-
-      // Ensure canvas is properly initialized for mobile
-      if (this.canvas.width <= 0 || this.canvas.height <= 0) {
-        this.canvas.width = 320; // Fallback width for mobile
-        this.canvas.height = 240; // Fallback height for mobile
-      }
-    } else {
-      // Desktop sizing
-      this.canvas.width = Math.min(1200, rect.width - 40);
-      this.canvas.height = Math.min(800, rect.width * 0.6);
+    const { clientWidth: width, clientHeight: height } = this.canvas;
+    if (!width || !height) return;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    this.view = { width, height };
+    this.pixelRatio = ratio;
+    if (
+      this.canvas.width !== pixelWidth ||
+      this.canvas.height !== pixelHeight
+    ) {
+      this.canvas.width = pixelWidth;
+      this.canvas.height = pixelHeight;
     }
-
-    // Store last canvas size for comparison
-    this.lastCanvasSize = {
-      width: this.canvas.width,
-      height: this.canvas.height,
-    };
-
-    // Ensure context is available
-    if (!this.ctx) {
-      this.ctx = ScreenPalette.openContext(this.canvas);
-    }
-  }
-
-  handleResize() {
-    this.setupCanvas();
   }
 
   startMicrophone() {
     return this.startAudio(() => AudioCapture.openMicrophone(), {
       request: "Requesting microphone access...",
-      active: "Microphone active - Speak or play music! (Audio not played back)",
+      active: "Listening through the microphone",
       ended: "The microphone was disconnected.",
     });
   }
@@ -791,13 +843,13 @@ class AudioVisualizer {
       return this.startAudio(() => AudioCapture.openMicrophone(), {
         request: "This browser can't share system audio, using the microphone...",
         active:
-          "Listening through the microphone - this browser can't share system audio. Play music on a speaker nearby.",
+          "Listening through the microphone. This browser can't share system audio, so play music on a speaker nearby.",
         ended: "The microphone was disconnected.",
       });
     }
     return this.startAudio(() => AudioCapture.openSystemAudio(), {
       request: "Choose a tab or screen, and turn on audio sharing...",
-      active: "Screen share active - Visualizing the shared audio!",
+      active: "Listening to the shared audio",
       ended: "Screen share ended",
     });
   }
@@ -816,8 +868,13 @@ class AudioVisualizer {
         options,
       );
       this.isPlaying = true;
+      this.preview = null;
+      this._activeMessage = messages.active;
       this.updateStatus(messages.active, "active");
+      this.clearVisuals();
+      this.updateLyricsFeed();
       this.startVisualization();
+      this.wakeControls();
     } catch (error) {
       console.error("Error starting audio:", error);
       this.updateStatus(this.describeAudioError(error), "error");
@@ -843,40 +900,47 @@ class AudioVisualizer {
 
   startVisualization() {
     if (this.animationId) return;
-    if (!this.audio.active) return;
-    if (!this.canvas || !this.ctx) return;
-
-    // Ensure canvas and context are properly set up for mobile
-    if (this.canvas.width <= 0 || this.canvas.height <= 0) {
-      console.warn("Invalid canvas dimensions, resetting...");
-      this.setupCanvas();
-    }
 
     const animate = (timestamp) => {
-      if (!this.isPlaying || !this.audio.active) return;
+      if (!this.isPlaying && !this.preview) {
+        this.animationId = null;
+        return;
+      }
+      this.animationId = requestAnimationFrame(animate);
 
       // Listen on every display frame, even ones we don't draw, so short hits
       // that land between drawn frames are not missed.
-      this.audio.update(timestamp);
+      if (this.isPlaying) this.audio.update(timestamp);
+      else this.preview.fill(this.audio, timestamp);
       if (this.rhythm.beatDetected) this._beatPending = true;
 
-      // Throttle to target FPS
-      const minDelta = 1000 / this.targetFPS;
-      if (this.lastFrameTime && timestamp - this.lastFrameTime < minDelta) {
-        this.animationId = requestAnimationFrame(animate);
-        return;
-      }
+      // Fast screens skip frames; the slack keeps a 60 Hz screen at full 60
+      const elapsed = timestamp - this.lastFrameTime;
+      if (elapsed < 1000 / this.targetFPS - 3) return;
 
-      // We track *rendered* frame times (after throttle) so the signal is stable.
-      if (!this._perf.lastFrameTs) this._perf.lastFrameTs = timestamp;
-      const renderedDelta = timestamp - this._perf.lastFrameTs;
-      this._perf.lastFrameTs = timestamp;
-      // EMA: stable on jittery clocks; low overhead.
+      const frameMs = Math.min(100, elapsed);
       this._perf.avgFrameMs = this._perf.avgFrameMs
-        ? this._perf.avgFrameMs * 0.9 + renderedDelta * 0.1
-        : renderedDelta;
+        ? this._perf.avgFrameMs * 0.9 + frameMs * 0.1
+        : frameMs;
+      this.frameMs = frameMs;
+      this.step = frameMs / this.tickMs;
       this.lastFrameTime = timestamp;
 
+      this.isTick = timestamp - this._lastTickTime >= this.tickMs - 3;
+      if (this.isTick) {
+        this._lastTickTime = timestamp;
+        this.updateBehavior(timestamp);
+      }
+      this.draw();
+      if (this.isTick) this._beatPending = false;
+      if (this._debugMenuVisible) this.updateDebugMenuReadout();
+    };
+
+    this.animationId = requestAnimationFrame(animate);
+  }
+
+  /** Turns the sound into the slow-moving values that steer the modes. */
+  updateBehavior(timestamp) {
       // Compute energy change rate (already used for adaptive smoothing); reuse for style intelligence.
       const targetEnergyForDelta = this.energyNorm.combinedNorm;
       const deltaForStyle = Math.abs(
@@ -904,23 +968,6 @@ class AudioVisualizer {
         beatDetected: this._beatPending,
         bpmEstimate: this.rhythm.bpmEstimate,
       });
-
-      // Optional auto mode switching (disabled by default)
-      if (this.autoModeSwitch) {
-        const now = timestamp;
-        const rec = this.behavior.recommendedVisualType;
-        if (
-          rec &&
-          rec !== this.visualType &&
-          now - this._lastAutoSwitchTs >= this._autoSwitchCooldownMs
-        ) {
-          this.visualType = rec;
-          const visualTypeSelect = document.getElementById("visualType");
-          if (visualTypeSelect) visualTypeSelect.value = rec;
-          this.saveUserPreferences();
-          this._lastAutoSwitchTs = now;
-        }
-      }
 
       // Visual mappings (all smoothed; no spikes):
       // - `visualEnergy` is the primary driver (0..1).
@@ -961,180 +1008,44 @@ class AudioVisualizer {
       this.visualIntensity +=
         (targetIntensity - this.visualIntensity) * alphaIntensity;
 
-      this.draw();
-      this._beatPending = false;
-      if (this._debugMenuVisible) this.updateDebugMenuReadout();
-      this.animationId = requestAnimationFrame(animate);
-    };
-
-    this.animationId = requestAnimationFrame(animate);
-  }
-
-  stopVisualization() {
-    if (this.animationId) {
-      cancelAnimationFrame(this.animationId);
-      this.animationId = null;
-    }
   }
 
   toggleFullscreen() {
-    if (!this.isFullscreen) {
-      this.enterFullscreen();
-    } else {
-      this.exitFullscreen();
-    }
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen?.().catch(() => {});
   }
 
-  enterFullscreen() {
-    const container = document.querySelector(".container");
-    if (!container) return;
-
-    container.classList.add("fullscreen-mode");
-    this.isFullscreen = true;
-
-    // Resize canvas to full screen
-    this.canvas.width = window.innerWidth;
-    this.canvas.height = window.innerHeight;
-
-    // Setup mouse movement detection
-    this.setupFullscreenMouseDetection();
-
-    this.updateStatus(
-      "Fullscreen mode - Move mouse to show controls, press ESC to exit",
-      "active",
-    );
-  }
-
-  exitFullscreen() {
-    const container = document.querySelector(".container");
-    if (!container) return;
-
-    container.classList.remove("fullscreen-mode", "show-ui");
-    document.body.classList.remove("cursor-hidden");
-    this.isFullscreen = false;
-
-    // Restore original canvas size
-    this.setupCanvas();
-
-    // Remove fullscreen event listeners immediately (prevents buildup if user toggles
-    // fullscreen without stopping the visualizer).
-    if (this.fullscreenMouseHandler) {
-      container.removeEventListener("mousemove", this.fullscreenMouseHandler);
-      container.removeEventListener("click", this.fullscreenMouseHandler);
-      this.fullscreenMouseHandler = null;
-    }
-    if (this.fullscreenKeyHandler) {
-      document.removeEventListener("keydown", this.fullscreenKeyHandler);
-      this.fullscreenKeyHandler = null;
-    }
-
-    // Clear mouse movement timeout
-    if (this.uiTimeout) {
-      clearTimeout(this.uiTimeout);
-      this.uiTimeout = null;
-    }
-
-    this.updateStatus("Exited fullscreen mode", "info");
-  }
-
-  setupFullscreenMouseDetection() {
-    const container = document.querySelector(".container");
-    if (!container) return;
-
-    const showUI = () => {
-      document.body.classList.remove("cursor-hidden");
-      container.classList.add("show-ui");
-
-      // Clear existing timeout
-      if (this.uiTimeout) {
-        clearTimeout(this.uiTimeout);
-      }
-
-      // Hide UI after delay
-      this.uiTimeout = setTimeout(() => {
-        if (this.isFullscreen) {
-          container.classList.remove("show-ui");
-          document.body.classList.add("cursor-hidden");
-        }
-      }, this.uiHideDelay);
-    };
-
-    // Show UI immediately when entering fullscreen
-    showUI();
-
-    // Track mouse movement
-    const handleMouseMove = () => {
-      if (this.isFullscreen) {
-        showUI();
-      }
-    };
-
-    // Add event listeners
-    container.addEventListener("mousemove", handleMouseMove);
-    container.addEventListener("click", handleMouseMove);
-
-    // Add ESC key support for exiting fullscreen
-    const handleKeyDown = (e) => {
-      if (this.isFullscreen && e.key === "Escape") {
-        this.exitFullscreen();
-      } else if (this.isFullscreen) {
-        showUI();
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-
-    // Store references for cleanup
-    this.fullscreenMouseHandler = handleMouseMove;
-    this.fullscreenKeyHandler = handleKeyDown;
+  /** Forgets everything that is still moving, so nothing carries over. */
+  clearVisuals() {
+    this.raindrops = [];
+    this.barRaindropTimers = [];
+    this._barPeaks = null;
+    this._ringEchoes = null;
+    this._circleTrails = null;
+    this._resetAudioGeometry();
+    this._resetPainter();
+    if (this.scenes.supported) this.scenes.clear();
   }
 
   stopVisualizer() {
-    // Stop the visualization
-    this.stopVisualization();
-
+    cancelAnimationFrame(this.animationId);
+    this.animationId = null;
+    this.lyricsFeed.close();
     this.audio.stop();
-
-    // Cleanup fullscreen handlers
-    if (this.fullscreenMouseHandler) {
-      const container = document.querySelector(".container");
-      if (container) {
-        container.removeEventListener("mousemove", this.fullscreenMouseHandler);
-        container.removeEventListener("click", this.fullscreenMouseHandler);
-        document.removeEventListener("keydown", this.fullscreenKeyHandler);
-      }
-      this.fullscreenMouseHandler = null;
-      this.fullscreenKeyHandler = null;
-    }
-
-    // Reset state
     this.isPlaying = false;
-
-    // Clear raindrops
-    this.raindrops = [];
-    this.lastRaindropTime = 0;
-    this.barRaindropTimers = []; // Clear individual bar timers
-
-    this._resetAudioGeometry();
-    this._resetPainter();
-
-    // Clear canvas - ensure it exists first
-    if (this.canvas && this.ctx) {
-      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    }
-
-    // Reset status
-    this.updateStatus("Visualizer stopped. Ready to start again.", "info");
-
-    // Removed frequency and volume display reset for better performance
-    this.updateButtonStates(); // Update button states
+    this.clearVisuals();
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.updateStatus("Paused", "info");
+    this.updateButtonStates();
+    this.wakeControls();
   }
 
   draw() {
     if (!this.canvas || !this.ctx) return;
     const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const { width: w, height: h } = this.view;
+    ctx.setTransform(this.pixelRatio, 0, 0, this.pixelRatio, 0, 0);
 
     // Reset state that can "stick" across frames/modes (prevents phantom glow/composite).
     ctx.globalCompositeOperation = "source-over";
@@ -1142,27 +1053,19 @@ class AudioVisualizer {
     ctx.shadowBlur = 0;
     ctx.shadowColor = "transparent";
 
-    // If mode changed, hard clear once to avoid inheriting previous mode's last frame.
     if (this._lastVisualType !== this.visualType) {
-      ctx.clearRect(0, 0, w, h);
-      if (
-        this._lastVisualType === "audioGeometry" ||
-        this.visualType === "audioGeometry"
-      ) {
-        this._resetAudioGeometry();
-      }
-      if (this._lastVisualType === "painter" || this.visualType === "painter") {
-        this._resetPainter();
-      }
+      this.clearVisuals();
+      this._lastVisualType = this.visualType;
     }
+    ctx.clearRect(0, 0, w, h);
 
-    if (this.visualType === "painter") {
-      // Full clear + solid backdrop each frame (no stacked semi-transparent fills — those grey out the canvas).
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = this.palette.oled ? "#000" : "#0f1014";
+    // These two have their own camera, so the energy zoom below isn't for them
+    if (Scenes.NAMES.includes(this.visualType)) return this.drawScene();
+    if (this.visualType === "lyrics") return this.drawLyrics();
+
+    if (this.visualType === "painter" && !this.palette.oled) {
+      ctx.fillStyle = "#0f1014";
       ctx.fillRect(0, 0, w, h);
-    } else {
-      ctx.clearRect(0, 0, w, h);
     }
 
     // Continuous, subtle energy scale (no beat/pulse spikes).
@@ -1193,6 +1096,9 @@ class AudioVisualizer {
         break;
       case "audioGeometry":
         this.drawAudioGeometry();
+        // Mirrored, like looking into a kaleidoscope
+        ctx.scale(-1, 1);
+        ctx.drawImage(this.canvas, -w, 0, w, h);
         break;
       case "painter":
         this.drawPainter();
@@ -1200,112 +1106,168 @@ class AudioVisualizer {
     }
 
     ctx.restore();
+  }
 
-    this._lastVisualType = this.visualType;
+  drawScene() {
+    const look = {
+      width: this.canvas.width,
+      height: this.canvas.height,
+      hue: this.hueOffset,
+      oled: this.palette.oled,
+      wide: this.palette.wide,
+    };
+    const sound = {
+      spectrum: this.frequencyData,
+      sensitivity: this.sensitivity,
+      energy: this.visualEnergy,
+      bass: this.energyNorm.lowNorm,
+      beat: this.behavior.beatEnv,
+    };
+    this.scenes.draw(
+      this.visualType, look, sound, this.lastFrameTime, this.frameMs,
+    );
+    this.ctx.drawImage(this.scenes.canvas, 0, 0, this.view.width, this.view.height);
+  }
 
-    // Removed updateAudioInfo() for better performance
+  drawLyrics() {
+    if (!this.lyrics.lines.length) return this.drawCircular(); // no words yet
+    if (this.preview) {
+      // Loop the sample verse
+      const [length] = LyricsStage.SAMPLE.at(-1);
+      this._sampleTime = ((this._sampleTime ?? 0) + this.frameMs / 1000) % length;
+    }
+    this.lyrics.draw(
+      this.ctx,
+      this.view,
+      this.preview ? this._sampleTime : this.lyricsFeed.time,
+      this.frameMs,
+      {
+        loudness: clamp01(this.energyNorm.midNorm * this.sensitivity),
+        beat: this.behavior.beatEnv,
+        hue: this.hueOffset,
+      },
+    );
   }
 
   // Raindrop effect methods for Frequency 3x
-  createRaindrop(x, y, width, height, value, color) {
-    const motion = this.behavior ? this.behavior.motionSpeedMultiplier : 1;
-    const raindrop = {
-      x: x + width / 2, // Center of the bar
-      y: y + height, // Bottom of the bar
-      width: Math.max(1, width * 0.3), // 30% of bar width, minimum 1px
-      height: Math.max(2, height * 0.1), // 10% of bar height, minimum 2px
-      // Rhythm influences motion speed continuously (no pulses)
-      speed: (1.5 + (value / 255) * 2.5) * motion,
-      alpha: 0.8, // Initial opacity
+  createRaindrop(x, width, bottom, value, color) {
+    const motion = this.behavior.motionSpeedMultiplier;
+    // Rhythm influences motion speed continuously (no pulses)
+    const speed = (1.5 + (value / 255) * 2.5) * motion;
+    this.raindrops.push({
+      x: x + width * 0.2,
+      y: bottom,
+      width: Math.max(1, width * 0.6),
+      height: Math.max(2, bottom * 0.08),
+      tail: speed * 9,
+      speed,
+      alpha: 0.8,
       color, // Same color as the bar it fell from
-    };
-    this.raindrops.push(raindrop);
+    });
   }
 
   updateRaindrops() {
-    const decay = this.behavior ? this.behavior.decayRateMultiplier : 1;
-    for (let i = this.raindrops.length - 1; i >= 0; i--) {
-      const raindrop = this.raindrops[i];
-
-      // Move raindrop downward
-      raindrop.y += raindrop.speed;
-
-      // Fade out more slowly for longer duration
-      // Rhythm influences decay continuously (higher BPM/beatEnv => slightly faster fade)
-      raindrop.alpha -= 0.005 * decay; // Reduced from 0.01 to 0.005 for longer visibility
-
-      // Remove raindrops that are off canvas or fully transparent
-      if (raindrop.y > this.canvas.height ||
-        raindrop.alpha <= this.palette.minAlpha
-      ) {
-        this.raindrops.splice(i, 1);
-      }
-    }
+    const decay = this.behavior.decayRateMultiplier;
+    // Rhythm influences decay continuously (higher BPM/beatEnv => slightly faster fade)
+    this.raindrops = this.raindrops.filter((drop) => {
+      drop.y += drop.speed * this.step;
+      drop.alpha -= 0.005 * decay * this.step;
+      return (
+        drop.y - drop.tail < this.view.height &&
+        drop.alpha > this.palette.minAlpha
+      );
+    });
   }
 
   drawRaindrops() {
-    const baseAlpha = this.ctx.globalAlpha;
-    this.raindrops.forEach((raindrop) => {
-      this.ctx.fillStyle = raindrop.color;
-      this.ctx.globalAlpha = baseAlpha * raindrop.alpha;
-
-      // Draw raindrop as a rounded rectangle
-      const radius = Math.max(1, raindrop.width * 0.3);
-      this.ctx.beginPath();
-      this.ctx.moveTo(raindrop.x + radius, raindrop.y);
-      this.ctx.lineTo(raindrop.x + raindrop.width - radius, raindrop.y);
-      this.ctx.quadraticCurveTo(
-        raindrop.x + raindrop.width,
-        raindrop.y,
-        raindrop.x + raindrop.width,
-        raindrop.y + radius,
-      );
-      this.ctx.lineTo(
-        raindrop.x + raindrop.width,
-        raindrop.y + raindrop.height,
-      );
-      this.ctx.lineTo(raindrop.x, raindrop.y + raindrop.height);
-      this.ctx.lineTo(raindrop.x, raindrop.y + radius);
-      this.ctx.quadraticCurveTo(
-        raindrop.x,
-        raindrop.y,
-        raindrop.x + radius,
-        raindrop.y,
-      );
-      this.ctx.closePath();
-      this.ctx.fill();
-    });
-    this.ctx.globalAlpha = baseAlpha;
+    const ctx = this.ctx;
+    const baseAlpha = ctx.globalAlpha;
+    for (const drop of this.raindrops) {
+      ctx.fillStyle = drop.color;
+      const trail = drop.alpha * 0.28;
+      if (trail > this.palette.minAlpha) {
+        ctx.globalAlpha = baseAlpha * trail;
+        ctx.fillRect(
+          drop.x + drop.width * 0.25, drop.y - drop.tail,
+          drop.width * 0.5, drop.tail,
+        );
+      }
+      ctx.globalAlpha = baseAlpha * drop.alpha;
+      ctx.fillRect(drop.x, drop.y, drop.width, drop.height);
+    }
+    ctx.globalAlpha = baseAlpha;
   }
 
+  /** A ring bent by the spectrum, sending echoes of its shape outward. */
   drawCircular() {
-    if (!this.frequencyData || this.frequencyData.length === 0) return;
-    if (!this.canvas) return;
+    const ctx = this.ctx;
+    const { width: w, height: h } = this.view;
+    const size = Math.min(w, h);
+    const data = this.frequencyData;
+    const points = 90; // per half; bass at the bottom, treble at the top
 
-    const centerX = this.canvas.width / 2;
-    const centerY = this.canvas.height / 2;
-    const radius = Math.min(centerX, centerY) * 0.6;
-
-    this.ctx.strokeStyle = "#ff6b6b";
-    const detail = this.behavior ? this.behavior.detailIntensityMultiplier : 1;
-    this.ctx.lineWidth = 3 * detail;
-
-    // Draw multiple circles based on frequency data
-    for (let i = 0; i < this.frequencyData.length; i += 4) {
-      const value = this.frequencyData[i] * this.sensitivity;
-      // Rhythm/detail slightly increases radius responsiveness (continuous)
-      const currentRadius = radius + (value / 255) * (100 * detail);
-      const alpha = (value / 255) * 0.8 + 0.2;
-
-      const colorShift = this.behavior ? this.behavior.colorShift : 0;
-      const hue = this.getHue(value, colorShift * 10);
-      this.ctx.strokeStyle = this.palette.hsl(hue, 0.7, 0.6, alpha);
-      this.ctx.lineWidth = (value / 255) * 5 + 1;
-
-      this.ctx.beginPath();
-      this.ctx.arc(centerX, centerY, currentRadius, 0, 2 * Math.PI);
-      this.ctx.stroke();
+    const shape = new Float32Array(points + 1);
+    for (let i = 0; i <= points; i++) {
+      const at = (i / points) * (data.length - 1);
+      const b = Math.floor(at);
+      const next = data[Math.min(b + 1, data.length - 1)];
+      const value = data[b] + (next - data[b]) * (at - b);
+      shape[i] = clamp01((value / 255) * this.sensitivity);
     }
+
+    this._ringEchoes ??= [];
+    this._ringClock = (this._ringClock ?? 0) + this.step;
+    if (this._ringClock >= 7) {
+      this._ringClock = 0;
+      this._ringEchoes.push({ shape, age: 0 });
+    }
+    for (const echo of this._ringEchoes) echo.age += this.step / 62;
+    this._ringEchoes = this._ringEchoes.filter((echo) => echo.age < 1);
+
+    const trace = (levels, radius, reach) => {
+      const at = (i) => {
+        const half = i <= points;
+        const r = radius + levels[half ? i : points * 2 - i] * reach;
+        const turn = (i / points) * Math.PI;
+        return [w / 2 - Math.sin(turn) * r, h / 2 + Math.cos(turn) * r];
+      };
+      ctx.beginPath();
+      const count = points * 2;
+      for (let i = 0; i <= count; i++) {
+        const [x, y] = at(i % count);
+        const [nx, ny] = at((i + 1) % count);
+        // Curves through the midpoints, so the outline has no corners
+        if (i === 0) ctx.moveTo((x + nx) / 2, (y + ny) / 2);
+        else ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+      }
+      ctx.closePath();
+    };
+
+    // Colors follow pitch around the ring
+    const paint = ctx.createConicGradient(Math.PI / 2, w / 2, h / 2);
+    for (let i = 0; i <= 24; i++) {
+      const pitch = 1 - Math.abs(i / 12 - 1);
+      paint.addColorStop(i / 24, this.palette.hsl(this.getHue(pitch * 290), 0.85, 0.56));
+    }
+    ctx.strokeStyle = paint;
+
+    const baseAlpha = ctx.globalAlpha;
+    const radius = size * 0.235;
+    for (const { shape: old, age } of this._ringEchoes) {
+      const alpha = 0.6 * (1 - age) ** 1.6;
+      if (alpha < this.palette.minAlpha) continue;
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.lineWidth = 1.4;
+      trace(old, radius * (1 + age * 0.95), size * 0.13 * (1 - age * 0.35));
+      ctx.stroke();
+    }
+    trace(shape, radius, size * 0.13);
+    ctx.globalAlpha = baseAlpha * 0.25;
+    ctx.lineWidth = 11;
+    ctx.stroke();
+    ctx.globalAlpha = baseAlpha;
+    ctx.lineWidth = 2.5 + this.visualEnergy * 2;
+    ctx.stroke();
   }
 
   getVizSpectrum() {
@@ -1330,296 +1292,184 @@ class AudioVisualizer {
     return this.palette.hsl(hue, 0.75 + loud * 0.2, 0.34 + loud * 0.3);
   }
 
-  // Draw a single rounded bar with flat color (rounded top only)
-  drawRoundedBarFlat(x, y, width, height, color, radius) {
+  /**
+   * All bar modes. Bass is in the middle and pitch rises toward both sides.
+   * config: origin "top", "bottom" or "center"; reach (share of the height a
+   * full bar covers); drops; colorByPitch; shade (0..1, how dark bars start)
+   */
+  drawBars({ origin, reach, drops = false, colorByPitch = false, shade }) {
     const ctx = this.ctx;
-    ctx.fillStyle = color;
-    const w = width;
-    const h = height;
-    const r = Math.min(radius, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h);
-    ctx.lineTo(x, y + h);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Unified bar renderer for all bar-based visual modes
-  drawBars(config) {
-    const canvas = this.canvas;
-    const ctx = this.ctx;
-    const data = this.getVizSpectrum();
-    if (!canvas || !ctx || !data || data.length === 0) return;
-
-    const behavior = this.behavior;
-    const detail = behavior ? behavior.detailIntensityMultiplier : 1;
-    // IMPORTANT: some modes must have perfectly stable x-geometry.
-    // Locking x disables any time-varying spacing/width modifiers.
-    const lockX = !!config.lockX;
-    const spacingScale = !lockX && behavior ? behavior.barSpacingScale : 1;
-    const widthScale = !lockX && behavior ? behavior.barWidthScale : 1;
-    const heightScale = behavior ? behavior.barHeightScale : 1;
-
-    const w = canvas.width;
-    const h = canvas.height;
-    const totalBars = data.length;
-    const centerX = w / 2;
-    const centerY = h / 2;
-
-    const barHeight = h * config.barHeightScale * heightScale;
-
-    // Layout-specific spacing/width (keeps exact prior proportions)
-    const perSpacing =
-      (w / 2 / totalBars) *
-      spacingScale; /* both mirrored and center-out use half-width */
-    const widthPad = config.layout === "center-out" ? 4 : 5;
-    const barWidth = (perSpacing + widthPad) * widthScale;
-    const radius = Math.max(2, Math.min(6, barWidth * 0.3));
-
-    const responseScale = this.sensitivity * (1 + (detail - 1) * 0.35);
-    const now = config.enableRaindrops ? Date.now() : 0;
-    const time =
-      config.layout === "center-out" && !lockX
-        ? (this.lastFrameTime || 0) * 0.001
-        : 0;
-
-    for (let i = 0; i < totalBars; i++) {
-      const value = data[i] * responseScale;
-      const height = (value / 255) * barHeight;
-      const color = config.colorByPitch
-        ? this.getPitchColor(i / (totalBars - 1), value / 255)
-        : this.palette.hsl(this.getHue(value), 0.7, 0.5);
-
-      if (config.layout === "mirrored") {
-        const y = config.origin === "top" ? 0 : h - height;
-
-        // Deterministic x positions (no time-based drift)
-        const xRight = centerX + i * perSpacing + (perSpacing - barWidth) / 2;
-        const xLeft =
-          centerX - (i + 1) * perSpacing + (perSpacing - barWidth) / 2;
-
-        this.drawRoundedBarFlat(xRight, y, barWidth, height, color, radius);
-        this.drawRoundedBarFlat(xLeft, y, barWidth, height, color, radius);
-
-        if (config.enableRaindrops && height > 15) {
-          if (!this.barRaindropTimers[i]) this.barRaindropTimers[i] = 0;
-          if (now - this.barRaindropTimers[i] > this.raindropInterval) {
-            this.createRaindrop(xRight, y, barWidth, height, value, color);
-            this.createRaindrop(xLeft, y, barWidth, height, value, color);
-            this.barRaindropTimers[i] = now;
-          }
-        }
-      } else if (config.layout === "center-out") {
-        // 4x: bars expand from center in all 4 quadrants (preserves 0.5px overlap)
-        // Optional subtle horizontal wobble (intentionally scoped to 4x only)
-        const wobbleAmount =
-          !lockX && typeof config.xWobbleAmount === "number"
-            ? config.xWobbleAmount
-            : 0;
-        const wobbleSpeed =
-          !lockX && typeof config.xWobbleSpeed === "number"
-            ? config.xWobbleSpeed
-            : 0;
-        const wobblePhase =
-          !lockX && typeof config.xWobblePhase === "number"
-            ? config.xWobblePhase
-            : 0.1;
-        const xWobble = wobbleAmount
-          ? Math.sin(time * wobbleSpeed + i * wobblePhase) * wobbleAmount
-          : 0;
-
-        const xRight =
-          centerX + i * perSpacing + (perSpacing - barWidth) / 2 + xWobble;
-        const xLeft =
-          centerX -
-          (i + 1) * perSpacing +
-          (perSpacing - barWidth) / 2 -
-          xWobble;
-
-        const yTop = centerY - height;
-        const yBottom = centerY - 0.5;
-
-        this.drawRoundedBarFlat(xRight, yTop, barWidth, height, color, radius);
-        this.drawRoundedBarFlat(xLeft, yTop, barWidth, height, color, radius);
-        this.drawRoundedBarFlat(
-          xRight,
-          yBottom,
-          barWidth,
-          height,
-          color,
-          radius,
-        );
-        this.drawRoundedBarFlat(
-          xLeft,
-          yBottom,
-          barWidth,
-          height,
-          color,
-          radius,
-        );
-      }
-    }
-
-    if (config.enableRaindrops) {
-      this.updateRaindrops();
-      this.drawRaindrops();
-    }
-  }
-
-  // New: mirrored frequency bars centered on canvas
-  drawFrequencyBars2x() {
-    this.drawBars({
-      layout: "mirrored",
-      origin: "bottom",
-      barHeightScale: 0.8,
-      enableRaindrops: false,
-      lockX: true,
-    });
-  }
-
-  // New: Frequency 3x - Frequency 2x flipped vertically (bars start from top)
-  drawFrequencyBars3x() {
-    // Old behavior: (canvas.height * 0.35 * heightScale) then * 0.6 on height
-    this.drawBars({
-      layout: "mirrored",
-      origin: "top",
-      barHeightScale: 0.35 * 0.6,
-      enableRaindrops: true,
-      colorByPitch: true,
-      lockX: true,
-    });
-  }
-
-  // New: 4-quadrant frequency bars centered on canvas
-  drawFrequencyBars4x() {
-    this.drawBars({
-      layout: "center-out",
-      origin: "center",
-      barHeightScale: 1 / 3,
-      enableRaindrops: false,
-      // Keep style-driven geometry + allow optional intentional wobble (defaults to 0)
-      lockX: false,
-      xWobbleAmount: 0,
-      xWobbleSpeed: 0,
-      xWobblePhase: 0.1,
-    });
-  }
-
-  // New: Circles visualization - multiple circles positioned around canvas with trailing effects
-  drawCircles() {
-    if (!this.frequencyData || this.frequencyData.length === 0) return;
-    if (!this.canvas) return;
-
+    const { width: w, height: h } = this.view;
     const data = this.getVizSpectrum();
 
-    const centerX = this.canvas.width / 2;
-    const centerY = this.canvas.height / 2;
-    const radiusScale = this.behavior ? this.behavior.circlesRadiusScale : 1;
-    const sizeScale = this.behavior ? this.behavior.circlesSizeScale : 1;
-    const trailScale = this.behavior ? this.behavior.circlesTrailScale : 1;
-    const motion = this.behavior ? this.behavior.motionSpeedMultiplier : 1;
-    const maxRadius = Math.min(centerX, centerY) * 0.8 * radiusScale;
+    // As many bars as fit with a clear gap; on phones neighbours share one
+    const count = Math.min(data.length, Math.floor(w / 2 / (w < 700 ? 4 : 5.5)));
+    const spacing = w / 2 / count;
+    const barWidth = spacing * 0.66;
+    const detail = this.behavior.detailIntensityMultiplier;
+    const response = this.sensitivity * (1 + (detail - 1) * 0.35);
+    const full = h * reach * this.behavior.barHeightScale;
+    const now = performance.now();
 
-    // Create circle positions around the canvas
-    const circleCount = Math.min(data.length, 64); // Limit to 64 circles for performance
-    const angleStep = (2 * Math.PI) / circleCount;
-
-    // Previous positions for trailing effect (typed array, no per-frame object allocations)
-    const needed = circleCount * 2;
-    if (
-      !this.previousCirclePositions ||
-      this.previousCirclePositions.length !== needed
-    ) {
-      this.previousCirclePositions = new Float32Array(needed);
-      for (let i = 0; i < needed; i += 2) {
-        this.previousCirclePositions[i] = centerX;
-        this.previousCirclePositions[i + 1] = centerY;
-      }
+    if (this._barPeaks?.length !== count) {
+      this._barPeaks = new Float32Array(count);
     }
-
-    for (let i = 0; i < circleCount; i++) {
-      // Loudest band in this circle's share, so all of the spectrum is covered
-      const from = Math.floor((i * data.length) / circleCount);
-      const to = Math.floor(((i + 1) * data.length) / circleCount);
+    const bars = [];
+    for (let i = 0; i < count; i++) {
+      const from = Math.floor((i * data.length) / count);
+      const to = Math.max(from + 1, Math.floor(((i + 1) * data.length) / count));
       let level = 0;
       for (let b = from; b < to; b++) level = Math.max(level, data[b]);
-      const value = level * this.sensitivity;
-      const angle = i * angleStep;
+      const value = level * response;
+      const length = (value / 255) * full;
+      const color = colorByPitch
+        ? this.getPitchColor(i / (count - 1), value / 255)
+        : this.palette.hsl(this.getHue(value), 0.7, 0.5);
+      this._barPeaks[i] = Math.max(
+        length,
+        this._barPeaks[i] - h * 0.0035 * this.step,
+      );
+      bars.push({ value, length, color, peak: this._barPeaks[i] });
+    }
 
-      // Calculate circle position in a spiral pattern
-      // Rhythm slightly increases "movement amplitude" (continuous modulation)
-      const distance = (value / 255) * maxRadius * (0.97 + 0.03 * motion);
-      const x = centerX + Math.cos(angle) * distance;
-      const y = centerY + Math.sin(angle) * distance;
-
-      // Store current position for next frame
-      const baseIdx = i * 2;
-      const prevX = this.previousCirclePositions[baseIdx];
-      const prevY = this.previousCirclePositions[baseIdx + 1];
-      this.previousCirclePositions[baseIdx] = x;
-      this.previousCirclePositions[baseIdx + 1] = y;
-
-      // Circle size based on frequency value
-      const circleSize = ((value / 255) * 8 + 2) * sizeScale; // style-aware size
-
-      // Color based on frequency value (like other visualizations)
-      const hue = this.getHue(value);
-      const saturation = 0.7 + (value / 255) * 0.2; // 70% to 90%
-      const lightness = 0.5 + (value / 255) * 0.3; // 50% to 80%
-      const color = this.palette.hsl(hue, saturation, lightness);
-
-      // Draw trailing effect (fading trail)
-      if (prevX !== x || prevY !== y) {
-        const trailLength = Math.min(
-          20,
-          Math.sqrt((x - prevX) ** 2 + (y - prevY) ** 2),
-        );
-        const trailSteps = Math.min(
-          10,
-          Math.floor((trailLength / 2) * trailScale),
-        );
-
-        for (let step = 1; step <= trailSteps; step++) {
-          const trailX = prevX + (x - prevX) * (step / trailSteps);
-          const trailY = prevY + (y - prevY) * (step / trailSteps);
-          const trailAlpha = 0.3 * (1 - step / trailSteps); // Fade out trail
-          const trailSize = circleSize * (1 - (step / trailSteps) * 0.5); // Shrink trail
-
-          this.ctx.fillStyle = this.palette.hsl(
-            hue,
-            saturation,
-            lightness,
-            trailAlpha,
-          );
-          this.ctx.beginPath();
-          this.ctx.arc(trailX, trailY, trailSize, 0, 2 * Math.PI);
-          this.ctx.fill();
+    const inset = (spacing - barWidth) / 2;
+    const sides = (i) => [w / 2 + i * spacing + inset, w / 2 - (i + 1) * spacing + inset];
+    const radius = barWidth / 2;
+    bars.forEach(({ length, color }, i) => {
+      if (length < 1) return;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (const x of sides(i)) {
+        if (origin === "top") {
+          ctx.roundRect(x, -radius, barWidth, length + radius, radius);
+        } else if (origin === "bottom") {
+          ctx.roundRect(x, h - length, barWidth, length + radius, radius);
+        } else {
+          ctx.roundRect(x, h / 2 - length, barWidth, length * 2, radius);
         }
       }
+      ctx.fill();
+    });
 
-      // Draw main circle
-      this.ctx.fillStyle = color;
-      this.ctx.beginPath();
-      this.ctx.arc(x, y, circleSize, 0, 2 * Math.PI);
-      this.ctx.fill();
+    // Darker at the root, so the tips are what glows
+    const root = origin === "top" ? 0 : origin === "bottom" ? h : h / 2;
+    const depth =
+      origin === "center"
+        ? ctx.createLinearGradient(0, root - full, 0, root + full)
+        : ctx.createLinearGradient(
+            0, origin === "top" ? full : h - full, 0, root,
+          );
+    depth.addColorStop(0, "rgba(0,0,0,0)");
+    depth.addColorStop(origin === "center" ? 0.5 : 1, `rgba(0,0,0,${shade})`);
+    if (origin === "center") depth.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.fillStyle = depth;
+    ctx.fillRect(-w, -h, w * 3, h * 3);
+    ctx.globalCompositeOperation = "source-over";
 
-      // Add glow effect for brighter circles
-      // Style-aware glow threshold: calmer tracks glow a bit sooner, energetic tracks need stronger peaks.
-      const glowThreshold = this.behavior
-        ? 110 + (1 - this.visualEnergy) * 20
-        : 128;
-      if (value > glowThreshold) {
-        this.ctx.shadowColor = color;
-        this.ctx.shadowBlur = circleSize * 2;
-        this.ctx.fill();
-        this.ctx.shadowBlur = 0; // Reset shadow
-      }
+    if (drops) {
+      bars.forEach(({ value, length, color }, i) => {
+        if (length <= 15) return;
+        if (now - (this.barRaindropTimers[i] ?? 0) <= this.raindropInterval) return;
+        this.barRaindropTimers[i] = now;
+        for (const x of sides(i)) {
+          this.createRaindrop(x, barWidth, length, value, color);
+        }
+      });
+      this.updateRaindrops();
+      this.drawRaindrops();
+      return;
     }
+
+    // Peak markers hang above each bar and sink slowly
+    bars.forEach(({ peak, length, color }, i) => {
+      if (peak - length < 3) return;
+      ctx.fillStyle = color;
+      for (const x of sides(i)) {
+        if (origin === "bottom") ctx.fillRect(x, h - peak - 3, barWidth, 2);
+        else {
+          ctx.fillRect(x, h / 2 - peak - 3, barWidth, 2);
+          ctx.fillRect(x, h / 2 + peak + 1, barWidth, 2);
+        }
+      }
+    });
+  }
+
+  drawFrequencyBars2x() {
+    this.drawBars({ origin: "bottom", reach: 0.8, shade: 0.42 });
+  }
+
+  /** Rain Drops: bars hang from the top and shed drops */
+  drawFrequencyBars3x() {
+    this.drawBars({
+      origin: "top",
+      reach: 0.21,
+      drops: true,
+      colorByPitch: true,
+      shade: 0.2,
+    });
+  }
+
+  drawFrequencyBars4x() {
+    this.drawBars({ origin: "center", reach: 1 / 3, shade: 0.45 });
+  }
+
+  /** One dot per slice of the spectrum, pushed outward, drawing its path. */
+  drawCircles() {
+    const ctx = this.ctx;
+    const data = this.getVizSpectrum();
+    const { width: w, height: h } = this.view;
+    const { circlesRadiusScale, circlesSizeScale } = this.behavior;
+    const reach = Math.min(w, h) * 0.4 * circlesRadiusScale;
+    const count = 64;
+    const length = 16;
+    const turn = this.lastFrameTime * 0.00006;
+
+    this._circleTrails ??= Array.from({ length: count }, () => []);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+    for (let i = 0; i < count; i++) {
+      // Loudest band in this circle's share, so all of the spectrum is covered
+      const from = Math.floor((i * data.length) / count);
+      const to = Math.floor(((i + 1) * data.length) / count);
+      let level = 0;
+      for (let b = from; b < to; b++) level = Math.max(level, data[b]);
+      const value = Math.min(255, level * this.sensitivity);
+      const loud = value / 255;
+
+      const angle = (i / count) * Math.PI * 2 + turn;
+      const x = w / 2 + Math.cos(angle) * loud * reach;
+      const y = h / 2 + Math.sin(angle) * loud * reach;
+      const size = (loud * 8 + 2) * circlesSizeScale;
+      const trail = this._circleTrails[i];
+      if (this.isTick) {
+        trail.push([x, y]);
+        if (trail.length > length) trail.shift();
+      }
+
+      const hue = this.getHue(value);
+      const color = (alpha) =>
+        this.palette.hsl(hue, 0.7 + loud * 0.2, 0.5 + loud * 0.3, alpha);
+      for (let k = 1; k < trail.length; k++) {
+        const fresh = k / trail.length;
+        const alpha = fresh * fresh * 0.4;
+        if (alpha < this.palette.minAlpha) continue;
+        ctx.strokeStyle = color(alpha);
+        ctx.lineWidth = size * fresh * 1.3;
+        ctx.beginPath();
+        ctx.moveTo(...trail[k - 1]);
+        ctx.lineTo(...trail[k]);
+        ctx.stroke();
+      }
+      ctx.fillStyle = color(1);
+      ctx.shadowColor = color(1);
+      ctx.shadowBlur = loud > 0.4 ? size * 2.5 : 0;
+      ctx.beginPath();
+      ctx.arc(x, y, size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.globalCompositeOperation = "source-over";
   }
 
   _resetAudioGeometry() {
@@ -1721,34 +1571,11 @@ class AudioVisualizer {
     return slot;
   }
 
-  drawPainter() {
-    if (!this.canvas || !this.ctx) return;
-    this._ensurePainterRing();
-
-    const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
+  /** Adds this moment's nodes to the graph. */
+  _growPainter(spec, prev, now, sensMul, w, h) {
     const pc = this.painterConfig;
-    const cap = this._painterCap;
     const ring = this._painterRing;
-    const now = performance.now();
-    const sens = Number.isFinite(this.sensitivity) ? this.sensitivity : 1;
-    const sensMul = sens * (pc.sensitivityMultiplier ?? 1);
-    const maxAge = pc.maxAgeMs ?? 5200;
-    const focalBase = (pc.focal ?? 415) * (pc.depthIntensity ?? 1);
-    const maxLines = pc.maxLineSegments ?? 2200;
-
-    const spec = this.smoothedFrequencyData;
-    if (!spec || spec.length < 8) return;
-
     const n = spec.length;
-    if (!this._painterPrevSpec || this._painterPrevSpec.length !== n) {
-      this._painterPrevSpec = new Float32Array(n);
-    }
-    const prev = this._painterPrevSpec;
-
     let sumMag = 0;
     let weighted = 0;
     let sumSq = 0;
@@ -1899,6 +1726,36 @@ class AudioVisualizer {
     }
 
     for (let i = 0; i < n; i++) prev[i] = spec[i];
+  }
+
+  drawPainter() {
+    if (!this.canvas || !this.ctx) return;
+    this._ensurePainterRing();
+
+    const ctx = this.ctx;
+    const { width: w, height: h } = this.view;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const pc = this.painterConfig;
+    const cap = this._painterCap;
+    const ring = this._painterRing;
+    const now = performance.now();
+    const sens = Number.isFinite(this.sensitivity) ? this.sensitivity : 1;
+    const sensMul = sens * (pc.sensitivityMultiplier ?? 1);
+    const maxAge = pc.maxAgeMs ?? 5200;
+    const focalBase = (pc.focal ?? 415) * (pc.depthIntensity ?? 1);
+    const maxLines = pc.maxLineSegments ?? 2200;
+
+    const spec = this.smoothedFrequencyData;
+    if (!spec || spec.length < 8) return;
+
+    const n = spec.length;
+    if (!this._painterPrevSpec || this._painterPrevSpec.length !== n) {
+      this._painterPrevSpec = new Float32Array(n);
+    }
+    const prev = this._painterPrevSpec;
+
+    if (this.isTick) this._growPainter(spec, prev, now, sensMul, w, h);
 
     const count = this._painterCount;
     if (count < 1) return;
@@ -1982,7 +1839,8 @@ class AudioVisualizer {
 
     let lineBudget = maxLines;
     ctx.lineWidth = lw;
-    ctx.globalCompositeOperation = "source-over";
+    // Overlapping light adds up, so busy areas glow
+    ctx.globalCompositeOperation = "lighter";
 
     for (let u = 0; u < count && lineBudget > 0; u++) {
       const k = idxs[u];
@@ -2134,8 +1992,7 @@ class AudioVisualizer {
     this._ensureAudioGeomRing();
 
     const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const { width: w, height: h } = this.view;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const data = this.getVizSpectrum();
@@ -2146,7 +2003,7 @@ class AudioVisualizer {
     const focal = this._agFocal;
     const sens = Number.isFinite(this.sensitivity) ? this.sensitivity : 1;
 
-    if (data && data.length > 0) {
+    if (this.isTick) {
       const n = data.length;
       let sumMag = 0;
       let weighted = 0;
@@ -2223,7 +2080,7 @@ class AudioVisualizer {
     const sinY = Math.sin(rotY);
     const cosX = Math.cos(rotX);
     const sinX = Math.sin(rotX);
-    const scaleXY = Math.min(w, h) * 0.088;
+    const scaleXY = Math.min(w, h) * 0.15;
 
     const sxArr = this._agProjSX;
     const syArr = this._agProjSY;
@@ -2268,7 +2125,8 @@ class AudioVisualizer {
     const neighMax = Math.min(this._agNeighborLookahead, count - 1);
     const d2Thr = this._agNeighborDistSq;
     ctx.lineWidth = 1;
-    ctx.globalCompositeOperation = "source-over";
+    // Overlapping light adds up, so busy areas glow
+    ctx.globalCompositeOperation = "lighter";
 
     for (let u = 0; u < count; u++) {
       const k = idxs[u];
@@ -2278,8 +2136,8 @@ class AudioVisualizer {
         const dx = sxArr[k] - sxArr[j];
         const dy = syArr[k] - syArr[j];
         if (dx * dx + dy * dy > d2Thr) continue;
-        const alpha = Math.min(aArr[k], aArr[j]) * 0.22;
-        if (alpha < 0.03) continue;
+        const alpha = Math.min(aArr[k], aArr[j]) * 0.13;
+        if (alpha < 0.02) continue;
         ctx.strokeStyle = this.palette.link(
           "180,200,230",
           rArr[k],
@@ -2331,290 +2189,83 @@ class AudioVisualizer {
   }
 
   updateStatus(message, type = "active") {
-    const statusElement = document.getElementById("statusText");
-    const statusContainer = document.querySelector(".status");
-
-    if (statusElement) {
-      statusElement.textContent = message;
-    }
-    if (statusContainer) {
-      statusContainer.className = `status ${type}`;
-    }
+    const status = document.getElementById("statusText");
+    status.textContent = message;
+    status.className = type;
   }
 
-  // Save user preferences to local storage
   saveUserPreferences() {
     try {
-      const visualType = document.getElementById("visualType").value;
-      const sensitivity = document.getElementById("sensitivity").value;
-      const hueOffset =
-        document.getElementById("hueOffset")?.value ??
-        String(this.hueOffset ?? 200);
-
-      localStorage.setItem("audVis_visualType", visualType);
-      localStorage.setItem("audVis_sensitivity", sensitivity);
-      localStorage.setItem("audVis_hueOffset", hueOffset);
-      localStorage.setItem(
-        "audVis_screenType",
-        this.palette.oled ? "oled" : "standard",
-      );
-
-      // Save additional preferences
-      localStorage.setItem("audVis_lastUsed", new Date().toISOString());
-
-      console.log("Preferences saved:", { visualType, sensitivity, hueOffset });
-
-      // Show brief visual feedback
-      this.showPreferenceFeedback("Preferences saved!", "success");
+      const values = {
+        visualType: this.visualType,
+        sensitivity: this.sensitivity,
+        hueOffset: this.hueOffset,
+        screenType: this.palette.oled ? "oled" : "standard",
+        rhymeMode: this.lyrics.rhymeMode,
+        lyricsOffset: this.lyrics.offset,
+      };
+      for (const [key, value] of Object.entries(values)) {
+        localStorage.setItem(`audVis_${key}`, String(value));
+      }
     } catch (error) {
       console.warn("Failed to save preferences:", error);
-      this.showPreferenceFeedback("Failed to save preferences", "error");
     }
   }
 
-  // Load user preferences from local storage
+  /** Applies saved settings, or the defaults where nothing is saved. */
   loadUserPreferences() {
-    try {
-      const savedVisualType = localStorage.getItem("audVis_visualType");
-      const savedSensitivity = localStorage.getItem("audVis_sensitivity");
-      const savedHueOffset = localStorage.getItem("audVis_hueOffset");
-      this.setScreenType(localStorage.getItem("audVis_screenType"));
-
-      if (savedVisualType) {
-        const visualTypeSelect = document.getElementById("visualType");
-        const allowedModes = new Set([
-          "circular",
-          "frequency2x",
-          "frequency3x",
-          "frequency4x",
-          "circles",
-          "audioGeometry",
-          "painter",
-        ]);
-        if (visualTypeSelect) {
-          const mode = allowedModes.has(savedVisualType)
-            ? savedVisualType
-            : "frequency3x";
-          visualTypeSelect.value = mode;
-          this.visualType = mode;
-          console.log("Loaded visual type:", mode);
-        }
+    const saved = (key) => {
+      try {
+        return localStorage.getItem(`audVis_${key}`);
+      } catch {
+        return null; // storage can be blocked
       }
-
-      if (savedSensitivity) {
-        const sensitivitySlider = document.getElementById("sensitivity");
-        const sensitivityValue = document.getElementById("sensitivityValue");
-
-        if (sensitivitySlider) {
-          sensitivitySlider.value = savedSensitivity;
-          this.sensitivity = parseFloat(savedSensitivity);
-          console.log("Loaded sensitivity:", savedSensitivity);
-        }
-
-        if (sensitivityValue) {
-          sensitivityValue.textContent =
-            parseFloat(savedSensitivity).toFixed(1);
-        }
-      }
-
-      if (savedHueOffset) {
-        const hueSlider = document.getElementById("hueOffset");
-        const hueValue = document.getElementById("hueOffsetValue");
-        const parsed = parseInt(savedHueOffset, 10);
-        const hue = Number.isFinite(parsed) ? parsed : 200;
-        this.hueOffset = hue;
-        if (hueSlider) hueSlider.value = String(hue);
-        if (hueValue) hueValue.textContent = String(hue);
-        console.log("Loaded hue offset:", hue);
-      }
-
-      // Show feedback if preferences were loaded
-      if (savedVisualType || savedSensitivity || savedHueOffset) {
-        this.showPreferenceFeedback("Preferences loaded!", "info");
-      }
-    } catch (error) {
-      console.warn("Failed to load preferences:", error);
-    }
+    };
+    const number = (key, fallback) => {
+      const text = saved(key);
+      return text !== null && Number.isFinite(Number(text))
+        ? Number(text)
+        : fallback;
+    };
+    this.setSlider("sensitivity", number("sensitivity", 1));
+    this.setSlider("hueOffset", number("hueOffset", 200));
+    this.setSlider("lyricsOffset", number("lyricsOffset", 0));
+    this.setScreenType(saved("screenType"));
+    const rhymes = saved("rhymeMode");
+    this.lyrics.rhymeMode = ["always", "off"].includes(rhymes) ? rhymes : "auto";
+    document.getElementById("rhymeMode").value = this.lyrics.rhymeMode;
+    this.setMode(saved("visualType") ?? DEFAULT_MODE);
   }
 
-  // Clear user preferences (useful for resetting to defaults)
   clearUserPreferences() {
+    const mode = this.visualType;
     try {
-      localStorage.removeItem("audVis_visualType");
-      localStorage.removeItem("audVis_sensitivity");
-      localStorage.removeItem("audVis_hueOffset");
-      localStorage.removeItem("audVis_screenType");
-      console.log("Preferences cleared");
-
-      // Reset to defaults
-      this.visualType = "frequency3x";
-      this.sensitivity = 1.0;
-      this.hueOffset = 200;
-      this.setScreenType("oled");
-
-      // Update UI
-      const visualTypeSelect = document.getElementById("visualType");
-      const sensitivitySlider = document.getElementById("sensitivity");
-      const sensitivityValue = document.getElementById("sensitivityValue");
-      const hueSlider = document.getElementById("hueOffset");
-      const hueValue = document.getElementById("hueOffsetValue");
-
-      if (visualTypeSelect) visualTypeSelect.value = this.visualType;
-      if (sensitivitySlider) sensitivitySlider.value = this.sensitivity;
-      if (sensitivityValue)
-        sensitivityValue.textContent = this.sensitivity.toFixed(1);
-      if (hueSlider) hueSlider.value = String(this.hueOffset);
-      if (hueValue) hueValue.textContent = String(this.hueOffset);
-
-      // Show feedback
-      this.showPreferenceFeedback("Preferences reset to defaults!", "info");
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith("audVis_")) localStorage.removeItem(key);
+      }
     } catch (error) {
       console.warn("Failed to clear preferences:", error);
-      this.showPreferenceFeedback("Failed to reset preferences", "error");
     }
+    this.loadUserPreferences();
+    this.setMode(mode); // settings reset, but stay on what is being watched
   }
 
-  // Show preference feedback to user
-  showPreferenceFeedback(message, type = "info") {
-    const statusElement = document.getElementById("statusText");
-    if (statusElement) {
-      const originalText = statusElement.textContent;
-      statusElement.textContent = message;
-
-      // Restore original text after 2 seconds
-      setTimeout(() => {
-        if (statusElement.textContent === message) {
-          statusElement.textContent = originalText;
-        }
-      }, 2000);
-    }
-  }
-
-  // Export preferences as JSON (for backup/sharing)
-  exportPreferences() {
-    try {
-      const preferences = {
-        visualType: document.getElementById("visualType").value,
-        sensitivity: document.getElementById("sensitivity").value,
-        hueOffset:
-          document.getElementById("hueOffset")?.value ??
-          String(this.hueOffset ?? 200),
-        lastUsed: new Date().toISOString(),
-        version: "1.0",
-      };
-
-      const dataStr = JSON.stringify(preferences, null, 2);
-      const dataBlob = new Blob([dataStr], { type: "application/json" });
-
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(dataBlob);
-      link.download = "audVis_preferences.json";
-      link.click();
-
-      this.showPreferenceFeedback("Preferences exported!", "success");
-    } catch (error) {
-      console.warn("Failed to export preferences:", error);
-      this.showPreferenceFeedback("Failed to export preferences", "error");
-    }
-  }
-
-  // Import preferences from JSON file
-  async importPreferences(file) {
-    try {
-      const text = await file.text();
-      const preferences = JSON.parse(text);
-
-      if (
-        preferences.version &&
-        preferences.visualType &&
-        preferences.sensitivity
-      ) {
-        // Update UI with imported preferences
-        const visualTypeSelect = document.getElementById("visualType");
-        const sensitivitySlider = document.getElementById("sensitivity");
-        const sensitivityValue = document.getElementById("sensitivityValue");
-
-        if (visualTypeSelect) {
-          const allowedModes = new Set([
-            "circular",
-            "frequency2x",
-            "frequency3x",
-            "frequency4x",
-            "circles",
-            "audioGeometry",
-            "painter",
-          ]);
-          const mode = allowedModes.has(preferences.visualType)
-            ? preferences.visualType
-            : "frequency3x";
-          visualTypeSelect.value = mode;
-          this.visualType = mode;
-        }
-
-        if (sensitivitySlider) {
-          sensitivitySlider.value = preferences.sensitivity;
-          this.sensitivity = parseFloat(preferences.sensitivity);
-        }
-
-        if (sensitivityValue) {
-          sensitivityValue.textContent = parseFloat(
-            preferences.sensitivity,
-          ).toFixed(1);
-        }
-
-        // Save to local storage
-        this.saveUserPreferences();
-
-        this.showPreferenceFeedback(
-          "Preferences imported successfully!",
-          "success",
-        );
-      } else {
-        throw new Error("Invalid preferences file format");
-      }
-    } catch (error) {
-      console.warn("Failed to import preferences:", error);
-      this.showPreferenceFeedback("Failed to import preferences", "error");
-    }
-  }
-
-  // Update button states based on visualizer status
   updateButtonStates() {
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn = document.getElementById("stopBtn");
-    const screenShareBtn = document.getElementById("screenShareBtn");
-
-    if (startBtn && stopBtn && screenShareBtn) {
-      if (this.isPlaying) {
-        // Visualizer is running
-        startBtn.disabled = true;
-        screenShareBtn.disabled = true;
-        stopBtn.disabled = false;
-        stopBtn.hidden = false;
-
-        // Update button text to show current state
-        startBtn.textContent = "🎤 Visualizer Active";
-        stopBtn.textContent = "⏸ Pause";
-        stopBtn.setAttribute("aria-label", "Pause visualizer");
-      } else {
-        // Visualizer is stopped
-        startBtn.disabled = false;
-        screenShareBtn.disabled = false;
-        stopBtn.disabled = true;
-        stopBtn.hidden = true;
-
-        // Reset button text to default
-        startBtn.textContent = "🎤 Start Microphone";
-        stopBtn.textContent = "⏸ Pause";
-        stopBtn.setAttribute("aria-label", "Pause visualizer");
-      }
-
-      if (this.extensionTabId !== null) {
-        // One source, already chosen: only Pause and Resume make sense.
-        screenShareBtn.hidden = true;
-        startBtn.hidden = this.isPlaying;
-        startBtn.textContent = "▶ Resume";
-      }
+    const isExtension = this.extensionTabId !== null;
+    const start = document.getElementById("startBtn");
+    document.body.classList.toggle("playing", this.isPlaying);
+    document.getElementById("intro").hidden = this.isPlaying;
+    document.getElementById("stopBtn").hidden = !this.isPlaying;
+    document.getElementById("fullscreenBtn").hidden =
+      !document.documentElement.requestFullscreen;
+    // One source, already chosen: only Pause and Resume make sense
+    document.getElementById("screenShareBtn").hidden =
+      isExtension || !AudioCapture.canCaptureSystemAudio();
+    if (isExtension) start.textContent = "Resume";
+    if (!this.preview) {
+      document.getElementById("introText").textContent = isExtension
+        ? "Paused. Your music keeps playing."
+        : "Paused. Choose what to listen to next.";
     }
   }
 }

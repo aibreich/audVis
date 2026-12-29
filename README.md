@@ -11,27 +11,23 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
   - **Chrome / Edge extension (desktop)**: listens to a music tab or installed app window with no sharing prompt or "Sharing..." bar
   - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
-  - **Circular**
-  - **Frequency 2x** (mirrored bars from bottom)
-  - **Rain Drops** (`frequency3x`, mirrored bars from top + raindrop overlay)
-  - **Frequency Bars** (`frequency4x`, 4-quadrant center-out)
-  - **Circles** (up to 64 points + trail)
-  - **Audio Geometry** (FFT-driven 3D-style point ring with links)
-  - **Painter** (3D graph of spectral peaks)
-- **Controls**
-  - **Sensitivity** slider
-  - **Hue** (global palette rotation)
-  - **Screen**: *OLED* (default) uses pure black, fully saturated colors, and Display-P3 wide color where the screen supports it. *Standard* is the softer original look
-  - **Fullscreen mode** with auto-hiding UI (mouse move / click shows controls)
-  - **Pause/Stop** (stops animation + tears down streams)
-  - **Reset preferences**
-- **Preferences persistence** using `localStorage` (mode, sensitivity, hue, screen)
+  - **Lyrics**: words appear as they are sung in a 3D space. Stressed words are larger and pull the camera in, strong lines change its angle, and rhymes share a color in rap
+  - **Terrain**, **Tunnel**, **Sphere** (WebGL): the last five seconds of the spectrum as a landscape, a tube and a globe of points
+  - **Rain Drops** (`frequency3x`), **Frequency Bars** (`frequency4x`), **Frequency 2x**
+  - **Circular** (ring with echoes), **Circles** (64 dots with trails)
+  - **Audio Geometry** (mirrored 3D point thread), **Painter** (3D graph of spectral peaks)
+- **Controls** (hidden while music plays; move the mouse or tap)
+  - **Sensitivity**, **Hue**, **Fullscreen**, **Pause**, **Reset settings**
+  - **Screen**: *OLED* (default) uses pure black, fully saturated colors, and Display-P3 wide color where the screen supports it. *Standard* is softer
+  - Lyrics mode adds **Highlight rhymes** (in rap, always, never) and **Lyrics timing**
+  - Keys: `←` `→` change mode, `F` fullscreen, `D` performance readout
+- **Preferences persistence** using `localStorage` (mode and all settings)
 - **Mobile-friendly layout** + touch optimizations
 
-## Demo
+## Pages
 
-- **`index.html`**: the actual visualizer app (canvas + controls).
-- **`demo.html`**: a static “how to use” page. Note: it may mention features that are not currently wired into `index.html` (see **Roadmap**).
+- **`index.html`**: the visualizer.
+- **`demo.html`**: a short guide.
 
 ## Installation
 
@@ -66,24 +62,16 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 
 **After a code change**: click the reload arrow on the extension's card, close the visualizer, then open it again.
 
-## Usage
+## Lyrics mode
 
-- **Start microphone**
-  - Open `index.html`
-  - Click **Start Microphone**
-  - Approve permission prompt
-- **Visualize system/screen audio (desktop)**
-  - Click **Share Screen / System Audio**
-  - Select a tab/window/screen
-  - If the picker offers it, enable **Share audio**
-- **Switch modes**
-  - Use **Visualization Type** dropdown
-- **Tune visuals**
-  - Increase **Sensitivity** for stronger response
-  - Adjust **Hue** to rotate the color palette
-- **Fullscreen**
-  - Click the fullscreen button (⛶)
-  - Move mouse / click to reveal controls; press **Esc** to exit
+Two sources, chosen automatically:
+
+- **Synced lyrics** (extension only): the extension reads the song title, artist and position from the music tab, and looks the song up on [LRCLIB](https://lrclib.net), a free lyrics library. That request contains the title, artist, album and length. Most songs are timed per line, so the timing of each word inside a line is estimated.
+- **Speech recognition** (microphone, shared tabs, and songs LRCLIB doesn't have): the browser's own `SpeechRecognition`. Most browsers send the audio to their servers for this. It is built for talking, so it misses many sung words. A shared tab can only be transcribed in recent Chrome and Edge; elsewhere the browser listens to the microphone.
+
+Neither runs unless Lyrics mode is open. If words run early or late, adjust **Lyrics timing**.
+
+Rhymes are matched by sound, using a pronunciation list in `lyrics/rhyme-data.js` (English). A song counts as rap when it has many syllables per second.
 
 ## Project Structure
 
@@ -91,8 +79,16 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 audVis/
 ├─ index.html            # Main app shell (controls + canvas)
 ├─ audio-engine.js       # Audio capture + analysis (no drawing)
-├─ script.js             # Render loop, all visual modes, UI
-├─ styles.css            # Material-inspired dark UI + fullscreen overlay behavior
+├─ script.js             # Render loop, 2D modes, UI
+├─ scenes.js             # WebGL modes: Terrain, Tunnel, Sphere
+├─ lyrics/
+│  ├─ source.js          # LRCLIB lookup and parsing, speech recognition
+│  ├─ feed.js            # Picks a source and follows the song position
+│  ├─ stage.js           # Poster layout, camera and drawing
+│  ├─ rhymes.js          # Rhyme matching
+│  └─ rhyme-data.js      # Pronunciations (generated)
+├─ fonts/                # Archivo (SIL Open Font License)
+├─ styles.css            # Page and help page styles
 ├─ manifest.json         # Makes this folder loadable as a Chrome / Edge extension
 ├─ extension/            # Extension background script + icons
 ├─ demo.html             # Static usage/demo page (no app logic)
@@ -102,8 +98,7 @@ audVis/
 ## Architecture
 
 - **UI (HTML/CSS)**
-  - Controls in `index.html` are bound in `AudioVisualizer.setupEventListeners()`
-  - Fullscreen mode is a **CSS-driven layout** (`.fullscreen-mode`, `.show-ui`) with JS controlling visibility timing
+  - Controls in `index.html` are bound in `AudioVisualizer.setupEventListeners()`. The mode list comes from `MODES` in `script.js`
 - **Audio input** (`AudioCapture` in `audio-engine.js`)
   - `openMicrophone()` and `openSystemAudio()` return a stream; `AudioVisualizer.startAudio()` handles both the same way
   - `openExtensionTab()` is the extension's source. Browsers mute a tab while it is captured this way, so the engine plays the sound on (`playThrough`)
@@ -117,48 +112,12 @@ audVis/
   - `StyleEngine` (in `script.js`) turns bands and beats into a smooth **behavior profile**
   - Tuning values (`rangeDb`, `attackMs`, `releaseMs`, `tiltDbPerOctave`, ...) are at the top of `AudioEngine`
 - **Render loop**
-  - `startVisualization()` runs `requestAnimationFrame` with an explicit **FPS throttle** (`targetFPS = 45`)
-  - Audio is analysed on every display frame; drawn frames then update style → `draw()` dispatches to the current mode renderer
+  - `startVisualization()` runs `requestAnimationFrame` at up to 60 fps (`targetFPS`)
+  - Audio is analysed on every display frame. Smoothing and new particles run on a 30 Hz tick, so their pace doesn't depend on the screen; `draw()` dispatches to the current mode
 
-## Feature Inventory (audit)
+## Adding a mode
 
-- ✅ **Completed**
-  - Microphone input
-  - Desktop screen share with audio (when browser supports audio sharing)
-  - 7 visualization modes listed in the UI
-  - Fullscreen mode with auto-hide controls
-  - Preference save/load/reset (mode, sensitivity, hue, screen)
-  - Performance-minded rendering (buffer reuse, FPS throttle)
-
-- ⚠️ **In-progress / partially implemented**
-  - `demo.html` is maintained alongside `index.html`; if a mode is missing from either, treat that as a bug.
-
-- ❌ **Planned / scaffolded but not integrated**
-  - **Audio file upload**: no UI control and no implementation path in `script.js` currently.
-  - **Preferences import/export UI**: `exportPreferences()` / `importPreferences()` exist in `script.js`, but no UI elements call them.
-
-## Performance Notes
-
-- **Known hotspots**
-  - **Bars + raindrops**: raindrop timers per bar + per-frame updates can add overhead on low-end devices.
-  - **Multiple global event listeners**: fullscreen handlers add listeners on enter; cleanup happens on stop.
-- **Current mitigations in code**
-  - `targetFPS = 45` throttling
-  - Typed arrays + buffer reuse (no per-frame allocations in hot paths)
-  - Hard caps (e.g., circles limited to 64)
-- **Suggested next optimizations**
-  - Consider devicePixelRatio-aware canvas scaling with a capped DPR (reduces fill-rate cost on high-DPI)
-  - Ensure fullscreen event listeners are removed on exit (currently cleaned up on `stopVisualizer()`, but not on `exitFullscreen()` alone)
-
-## Roadmap
-
-- **UI improvements**
-  - Tighten `demo.html` to reflect the live feature set
-  - Optional: formalize the Material-inspired dark theme (tokens already exist in `styles.css`)
-- **Performance**
-  - Adaptive quality mode (auto-tune FPS / particle count based on frame time)
-- **More visual modes**
-  - Add new `drawX()` method + dropdown option + switch case in `AudioVisualizer.draw()`
+Add it to `MODES` in `script.js`, then add a `drawX()` method and a case in `AudioVisualizer.draw()`. Get colors from `this.palette`, so the Screen setting applies, and sizes from `this.view`.
 
 ## Contributing
 

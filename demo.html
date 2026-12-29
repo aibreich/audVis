@@ -6,202 +6,95 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <title>How to Use · Audio Visualizer</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700;800;900&display=swap"
-      rel="stylesheet"
-    />
+    <meta name="theme-color" content="#000000" />
+    <title>How it works · Audio Visualizer</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
-    <div class="container">
-      <header>
-        <h1>How to use</h1>
-        <p>Audio Visualizer — quick guide to sources, controls, and modes</p>
-        <div class="demo-actions">
-          <a href="index.html" class="btn primary">Open Audio Visualizer</a>
-          <a href="index.html" class="demo-link">Back to app</a>
-        </div>
-      </header>
+  <body class="oled">
+    <main class="guide">
+      <h1>How it works</h1>
+      <p>
+        Choose what the visualizer listens to, then pick a mode along the
+        bottom. The controls hide while music plays. Move the mouse or tap to
+        bring them back.
+      </p>
 
-      <main class="demo-main">
-        <section class="control-group" aria-labelledby="demo-quick">
-          <h3 id="demo-quick">Quick start</h3>
-          <ol class="demo-steps">
-            <li>
-              Open the app and choose <strong>Start Microphone</strong> for live
-              input, or <strong>Share Screen / System Audio</strong> to
-              visualize sound from a tab or the system (streaming, games,
-              desktop audio).
-            </li>
-            <li>
-              Pick a <strong>visualization type</strong> and adjust
-              <strong>Sensitivity</strong> and <strong>Hue</strong> to taste.
-            </li>
-            <li>
-              Use <strong>Pause</strong> when you need a break; use fullscreen
-              for a clean canvas — the control bar tucks away until you move the
-              pointer.
-            </li>
-          </ol>
-        </section>
+      <h2>Sound sources</h2>
+      <dl>
+        <dt>Browser extension (best for YouTube Music)</dt>
+        <dd>
+          Listens to your music tab or app window without a sharing bar, and
+          knows which song is playing. The README explains how to install it.
+        </dd>
+        <dt>Tab or system audio</dt>
+        <dd>
+          Chrome and Edge on a computer. Pick the tab, and turn on audio
+          sharing in the same dialog.
+        </dd>
+        <dt>Microphone</dt>
+        <dd>
+          Works everywhere, including phones. Play music on a speaker nearby.
+        </dd>
+      </dl>
 
-        <section class="control-group" aria-labelledby="demo-sources">
-          <h3 id="demo-sources">Audio sources</h3>
-          <p class="demo-lede">
-            The visualizer reacts to whatever signal reaches the Web Audio
-            graph: your mic, or audio you allow through screen/tab capture.
-          </p>
-          <ul class="demo-list demo-list--spaced">
-            <li>
-              <strong>Microphone</strong> — Best for voice and instruments near
-              the mic. Grant permission when the browser asks.
-            </li>
-            <li>
-              <strong>Screen / system audio</strong> — Share a
-              <strong>browser tab</strong> and enable “Share tab audio” to
-              visualize music from the web. This needs Chrome or Edge. On Windows
-              you can also share the whole screen with system audio for players
-              outside the browser.
-            </li>
-            <li>
-              <strong>Mobile</strong> — Phones and tablets don’t let a web page
-              capture audio from other apps, so both buttons listen through the
-              microphone. Play music on a speaker nearby.
-            </li>
-          </ul>
-        </section>
+      <h2>Lyrics mode</h2>
+      <p>
+        Words appear as they are sung. Stressed words are larger and pull the
+        camera toward them, and strong lines change its angle. In rap, words
+        that rhyme share a color.
+      </p>
+      <p>
+        With the extension, time-synced lyrics come from lrclib.net, which
+        receives the song's title, artist, album and length. For other sources,
+        and for songs without synced lyrics, the browser's speech recognition
+        listens instead. Most browsers send that audio to their own servers. It
+        is made for talking, so expect it to miss words over music. Neither
+        happens unless Lyrics mode is open.
+      </p>
 
-        <section class="control-group" aria-labelledby="demo-controls">
-          <h3 id="demo-controls">Controls in the app</h3>
-          <p class="demo-lede">
-            These map directly to the main page — same labels, same behavior.
-          </p>
-          <ul class="demo-list demo-list--spaced">
-            <li>
-              <strong>Start Microphone</strong> — Connects the default input and
-              starts the visualizer.
-            </li>
-            <li>
-              <strong>Share Screen / System Audio</strong> — Starts capture from
-              your chosen screen or tab (with audio where the browser allows).
-            </li>
-            <li>
-              <strong>Pause</strong> — Stops processing until you start again.
-            </li>
-            <li>
-              <strong>Fullscreen</strong> — Immersive view; move the mouse to
-              show controls. <strong>Esc</strong> exits fullscreen.
-            </li>
-            <li>
-              <strong>Visualization Type</strong> — Switches the renderer
-              (spectrum bars, circles, 3D graphs, and more).
-            </li>
-            <li>
-              <strong>Sensitivity</strong> — How strongly motion scales with
-              loudness (numeric readout updates live).
-            </li>
-            <li><strong>Hue</strong> — Shifts the color palette (0–360).</li>
-            <li>
-              <strong>Screen</strong> — <em>OLED</em> uses pure black and the
-              most vivid colors the display can show. <em>Standard</em> is
-              softer.
-            </li>
-            <li>
-              <strong>Reset Preferences</strong> — Clears saved mode and slider
-              values from this device.
-            </li>
-            <li>
-              <strong>Performance overlay</strong> — With the app focused (not
-              typing in a field), press <span class="demo-kbd">D</span> to
-              toggle a small debug readout; close it with the panel button or
-              <span class="demo-kbd">D</span> again.
-            </li>
-          </ul>
-        </section>
+      <h2>The other modes</h2>
+      <dl>
+        <dt>Terrain</dt>
+        <dd>The last five seconds of sound as a mountain range.</dd>
+        <dt>Tunnel</dt>
+        <dd>The same landscape wrapped into a tube, flown through.</dd>
+        <dt>Sphere</dt>
+        <dd>A globe of points: bass moves the middle, treble the poles.</dd>
+        <dt>Rain Drops</dt>
+        <dd>Bars colored by pitch hang from the top and shed drops.</dd>
+        <dt>Frequency Bars and Frequency 2x</dt>
+        <dd>The spectrum from the center line, or rising from the bottom.</dd>
+        <dt>Circular</dt>
+        <dd>A ring bent by the spectrum, sending echoes outward.</dd>
+        <dt>Circles</dt>
+        <dd>One dot per slice of the spectrum, each drawing its path.</dd>
+        <dt>Audio Geometry</dt>
+        <dd>A mirrored thread of points shaped by bass, mids and treble.</dd>
+        <dt>Painter</dt>
+        <dd>The loudest notes build a connected 3D graph.</dd>
+      </dl>
 
-        <section class="control-group" aria-labelledby="demo-modes">
-          <h3 id="demo-modes">Visualization modes</h3>
-          <p class="demo-lede">
-            Every option below appears in the
-            <strong>Visualization Type</strong>
-            menu on the main app.
-          </p>
-          <div class="demo-mode-grid">
-            <div class="demo-mode-card">
-              <h4>Circular</h4>
-              <p>Radial layout driven by level and spectrum energy.</p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Frequency 2x</h4>
-              <p>Denser spectrum layout with a doubled band feel.</p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Rain Drops</h4>
-              <p>
-                Drop-style spectrum motion (default mode in a fresh session).
-              </p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Frequency Bars</h4>
-              <p>Bar-style frequency display across the canvas.</p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Circles</h4>
-              <p>Orbiting or pulsing circular forms driven by the signal.</p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Audio Geometry</h4>
-              <p>
-                3D-style point cloud with neighbor links, driven by spectrum
-                energy.
-              </p>
-            </div>
-            <div class="demo-mode-card">
-              <h4>Painter (3D graph)</h4>
-              <p>
-                Dense FFT-driven 3D embedding: colored nodes, faint graph edges,
-                slow camera drift, and a short motion trail—similar to a
-                scientific sonification plot.
-              </p>
-            </div>
-          </div>
-        </section>
+      <h2>Settings</h2>
+      <ul>
+        <li>Sensitivity sets how strongly everything reacts.</li>
+        <li>Hue shifts all colors.</li>
+        <li>
+          Screen: OLED uses pure black and the most vivid colors the display
+          can show. Standard is softer.
+        </li>
+        <li>
+          In Lyrics mode you can also choose when rhymes are highlighted, and
+          move the lyrics earlier or later.
+        </li>
+      </ul>
 
-        <section class="control-group" aria-labelledby="demo-tips">
-          <h3 id="demo-tips">Tips</h3>
-          <ul class="demo-list demo-list--spaced">
-            <li>
-              If the picture feels flat, raise <strong>Sensitivity</strong>; if
-              it clips or jitters, lower it.
-            </li>
-            <li>
-              For tab audio, choose the correct tab in the share dialog and
-              confirm tab audio is included.
-            </li>
-          </ul>
-        </section>
+      <h2>Keyboard</h2>
+      <p>
+        <kbd>←</kbd> <kbd>→</kbd> change mode, <kbd>F</kbd> fullscreen,
+        <kbd>D</kbd> performance readout.
+      </p>
 
-        <section class="control-group" aria-labelledby="demo-tech">
-          <h3 id="demo-tech">Under the hood</h3>
-          <ul class="demo-list demo-list--spaced">
-            <li><strong>Web Audio API</strong> for analysis and routing</li>
-            <li><strong>Canvas</strong> for rendering</li>
-            <li>No framework — plain HTML, CSS, and JavaScript</li>
-          </ul>
-          <div class="demo-actions demo-actions--block">
-            <a href="index.html" class="btn primary">Launch visualizer</a>
-          </div>
-        </section>
-      </main>
-
-      <div class="status" role="status">
-        <div id="statusText">
-          This page is help only — open the app to visualize.
-        </div>
-      </div>
-    </div>
+      <a href="index.html" class="btn primary">Open the visualizer</a>
+    </main>
   </body>
 </html>
