@@ -53,7 +53,8 @@ body.app {
   overflow: hidden;
 }
 
-#visualizer {
+#visualizer,
+#scene {
   position: absolute;
   inset: 0;
   width: 100%;
