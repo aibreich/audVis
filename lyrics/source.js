@@ -9,8 +9,9 @@
  * `byLine`, and their words arrive together instead of at guessed moments.
  *
  *   SongLyrics - the extension reads which song is playing, and time-synced
- *                lyrics come from betterlyrics.org (per syllable),
- *                karalyr.com (per word) or lrclib.net (per line)
+ *                lyrics come from betterlyrics.org (its own or QQ
+ *                Music's, per word), karalyr.com (per word) or lrclib.net
+ *                (per line)
  *   HeardWords - the browser's speech recognition listens to the same audio
  */
 
@@ -124,9 +125,10 @@ class SongLyrics {
     const seconds = (stamp) =>
       (stamp ?? "").split(":").reduce((sum, n) => sum * 60 + parseFloat(n), 0);
     const doc = new DOMParser().parseFromString(ttml, "text/xml");
-    // Another edit of the song would drift out of time
+    // Longer than the song: made for another edit, which would drift. Shorter
+    // proves nothing, because some files end with the last word.
     const length = seconds(doc.querySelector("body")?.getAttribute("dur"));
-    if (length && duration && Math.abs(length - duration) > 4) return [];
+    if (length && duration && length > duration + 4) return [];
 
     const lines = [];
     for (const p of doc.querySelectorAll("p")) {
@@ -161,6 +163,56 @@ class SongLyrics {
   }
 
   /**
+   * QQ Music's QRC: "[start,length]word(start,length)word(start,length)" rows
+   * in milliseconds, inside an XML attribute.
+   */
+  static parseQrc(qrc, { title, duration }) {
+    const entities = { quot: '"', amp: "&", lt: "<", gt: ">", apos: "'" };
+    const body = (qrc.match(/LyricContent="([\s\S]*?)"\s*\/?>/)?.[1] ?? qrc)
+      .replace(/&(quot|amp|lt|gt|apos);/g, (_, name) => entities[name]);
+    // Positive moves the words earlier, as in LRC
+    const offset = Number(body.match(/^\[offset:\s*(-?\d+)/m)?.[1] ?? 0) / 1000;
+    const plain = (text) => text.toLowerCase().replace(/[([].*|[^\p{L}\p{N}]/gu, "");
+    const named = plain(body.match(/^\[ti:(.*?)\]\s*$/m)?.[1] ?? "");
+    const wanted = plain(title);
+    const latin = /^[a-z0-9]+$/;
+    if (
+      latin.test(named) && latin.test(wanted) &&
+      !named.includes(wanted) && !wanted.includes(named)
+    ) {
+      return []; // another song
+    }
+
+    const lines = [];
+    for (const row of body.split("\n")) {
+      const head = row.match(/^\[\d+,\d+\]/);
+      if (!head) continue;
+      const rest = row.slice(head[0].length);
+      const pieces = [];
+      let at = 0;
+      for (const mark of rest.matchAll(/\((\d+),(\d+)\)/g)) {
+        const start = Number(mark[1]) / 1000 - offset;
+        const text = rest.slice(at, mark.index);
+        pieces.push({ text, start, end: start + Number(mark[2]) / 1000 });
+        at = mark.index + mark[0].length;
+      }
+      const text = pieces.map((p) => p.text).join("").trim();
+      // Credits and the title come first, timed as if they were sung
+      const label = /^[\p{L} ]{2,24}[:：]/u.test(text);
+      const heading = !lines.length && / - /.test(text) && plain(text).startsWith(wanted);
+      if (heading || (label && (/ by ?[:：]/i.test(text) || /^[^\x00-\x7f]/.test(text)))) continue;
+      // "Singer:" before a line says who sings it
+      const singer = pieces.findIndex((p) => /[:：]\s*$/.test(p.text));
+      const words = joinSyllables(singer >= 0 && singer < 5 ? pieces.slice(singer + 1) : pieces)
+        .filter((w) => /[\p{L}\p{N}]/u.test(w.text));
+      if (!words.length) continue;
+      lines.push({ start: words[0].start, end: words.at(-1).end, words });
+    }
+    if (duration && lines.at(-1)?.start > duration + 2) return [];
+    return lines.sort((a, b) => a.start - b.start);
+  }
+
+  /**
    * LRCLIB also has word times for some songs, but they are computed and run
    * up to a second ahead in sung parts, so only its line times are used.
    */
@@ -185,20 +237,33 @@ class SongLyrics {
     });
   }
 
-  /** Better Lyrics is free to read for every song it already has. */
-  static async _askBetterLyrics({ title, artist, album, duration }) {
-    // It files songs under "A, B", where players say "A & B". Songs it has not
-    // filed that way are refused with 401.
-    const names = [artist.replace(/ & /g, ", "), artist, artist.split(/, | & /)[0]];
-    for (const name of new Set(names)) {
-      const answer = await SongLyrics._ask(
-        "https://api.betterlyrics.org/getLyrics",
-        { s: title, a: name, al: album ?? "", d: Math.round(duration) },
-      ).catch((error) => {
-        if (!/: 401$/.test(error.message)) throw error;
-      });
-      const lines = answer?.ttml ? SongLyrics.parseTtml(answer.ttml, duration) : [];
-      if (lines.length) return lines;
+  /**
+   * Better Lyrics is free to read for every song it has on file, and refuses
+   * others with 401. It files songs under "A, B" where players say "A & B", and
+   * often without "(feat. C)".
+   * @param {string} path "getLyrics", or "qq/getLyrics" for QQ Music's times
+   */
+  static async _askBetterLyrics(path, { title, artist, album, duration }) {
+    const artists = [artist.replace(/ & /g, ", "), artist, artist.split(/, | & /)[0]];
+    const titles = [title, title.replace(/\s*[([](feat|ft|with)\b.*?[)\]]/i, "")];
+    const tried = new Set();
+    for (const s of titles) {
+      for (const a of artists) {
+        if (!s || tried.has(`${s}\n${a}`)) continue;
+        tried.add(`${s}\n${a}`);
+        const answer = await SongLyrics._ask(
+          `https://api.betterlyrics.org/${path}`,
+          { s, a, al: album ?? "", d: Math.round(duration) },
+        ).catch((error) => {
+          if (!/: 401$/.test(error.message)) throw error;
+        });
+        const lines = answer?.ttml
+          ? SongLyrics.parseTtml(answer.ttml, duration)
+          : answer?.lyrics
+            ? SongLyrics.parseQrc(answer.lyrics, { title: s, duration })
+            : [];
+        if (lines.length) return lines;
+      }
     }
     return [];
   }
@@ -226,20 +291,15 @@ class SongLyrics {
         console.warn("Word-timed lyrics lookup failed:", error);
         return [];
       };
-      const karalyr = SongLyrics._askKaralyr(song).catch(quiet);
-      const better = await SongLyrics._askBetterLyrics(song).catch(quiet);
-      if (byWord(better)) return { lines: better, source: "Better Lyrics" };
-      const lines = await karalyr;
+      whole = await SongLyrics._askBetterLyrics("getLyrics", song).catch(quiet);
+      if (byWord(whole)) return { lines: whole, source: "Better Lyrics" };
+      const qq = await SongLyrics._askBetterLyrics("qq/getLyrics", song).catch(quiet);
+      if (byWord(qq)) return { lines: qq, source: "QQ Music" };
+      const lines = await SongLyrics._askKaralyr(song).catch(quiet);
       if (byWord(lines)) return { lines, source: "Karalyr" };
-      whole = better;
     }
-    try {
-      const lines = await SongLyrics._findOnLrclib(song);
-      if (lines.length) return { lines, source: "LRCLIB" };
-    } catch (error) {
-      if (!whole.length) throw error;
-    }
-    return { lines: whole, source: "Better Lyrics" };
+    if (whole.length) return { lines: whole, source: "Better Lyrics" };
+    return { lines: await SongLyrics._findOnLrclib(song), source: "LRCLIB" };
   }
 
   static async _findOnLrclib({ title, artist, album, duration }) {

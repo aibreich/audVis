@@ -466,6 +466,8 @@ class LyricsStage {
     const goal = isCurrent ? 1 : !isPrevious ? 0 : now < poster.line.end ? 1 : 0.6;
     const fadeStep = 1 - Math.exp(-dtMs / (goal ? 260 : 90));
     poster.light = (poster.light ?? 1) + (goal - (poster.light ?? 1)) * fadeStep;
+    // Quick lines leave no time to fade; the first new word needs a clear stage
+    if (!goal && now > this.current.line.start - 0.08) poster.light = 0;
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     const dimmest = Math.max(0.02, this.palette.minAlpha);
