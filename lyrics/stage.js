@@ -115,7 +115,7 @@ class LyricsStage {
       let stress = filler ? 0.05 : 0.3 + Math.min(0.15, letters.length * 0.015);
       if (i === words.length - 1) stress += 0.2;
       if (word.rhyme >= 0) stress += 0.15;
-      if (!this.live && seconds[i] > usual * 1.6) stress += 0.25;
+      if (!this.live && !line.byLine && seconds[i] > usual * 1.6) stress += 0.25;
       if (shouted || /!/.test(word.text)) stress += 0.4;
       word.stress = clamp01(stress);
     });
@@ -303,11 +303,24 @@ class LyricsStage {
         (this.focal * W) / (view.width * 0.8),
         (this.focal * poster.height) / (view.height * 0.62),
       );
-      const word =
-        [...poster.placed].reverse().find((p) => p.word.start <= now) ??
-        poster.placed[0];
-      const hero =
-        poster.placed.length > 1 && word.word === poster.line.words[poster.line.hero];
+      const { line } = poster;
+      const stressed = line.words[line.hero];
+      let word;
+      let hero;
+      if (line.byLine) {
+        // Nobody knows when the word is sung: visit it in the middle of the line
+        const part = (now - line.start) / (line.end - line.start);
+        hero = !!stressed && part > 0.3 && part < 0.8;
+        word = hero
+          ? poster.placed.find((p) => p.word === stressed)
+          : { midX: 0, midY: 0 };
+      } else {
+        word =
+          [...poster.placed].reverse().find((p) => p.word.start <= now) ??
+          poster.placed[0];
+        hero = word.word === stressed;
+      }
+      hero &&= poster.placed.length > 1;
       const drift = clamp01((now - poster.line.start) / 6);
       // Lean toward the word being sung; close in on the stressed one
       const lean = hero ? 0.6 : 0.22;

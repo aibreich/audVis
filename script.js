@@ -706,7 +706,9 @@ class AudioVisualizer {
         ? String(value)
         : id === "sensitivity"
           ? value.toFixed(1)
-          : `${value > 0 ? "+" : ""}${value.toFixed(1)}s`;
+          : value === 0
+            ? "as is"
+            : `${Math.abs(value).toFixed(2)}s ${value > 0 ? "sooner" : "later"}`;
   }
 
   /** @param {string} type "standard", or "oled" (also used for anything else) */
@@ -1139,7 +1141,9 @@ class AudioVisualizer {
     this.lyrics.draw(
       this.ctx,
       this.view,
-      this.preview ? this._sampleTime : this.lyricsFeed.time,
+      this.preview
+        ? this._sampleTime
+        : this.lyricsFeed.time - this.audio.outputDelay,
       this.frameMs,
       {
         loudness: clamp01(this.energyNorm.midNorm * this.sensitivity),
@@ -2202,7 +2206,7 @@ class AudioVisualizer {
         hueOffset: this.hueOffset,
         screenType: this.palette.oled ? "oled" : "standard",
         rhymeMode: this.lyrics.rhymeMode,
-        lyricsOffset: this.lyrics.offset,
+        lyricsTiming: this.lyrics.offset,
       };
       for (const [key, value] of Object.entries(values)) {
         localStorage.setItem(`audVis_${key}`, String(value));
@@ -2229,7 +2233,7 @@ class AudioVisualizer {
     };
     this.setSlider("sensitivity", number("sensitivity", 1));
     this.setSlider("hueOffset", number("hueOffset", 200));
-    this.setSlider("lyricsOffset", number("lyricsOffset", 0));
+    this.setSlider("lyricsOffset", number("lyricsTiming", 0));
     this.setScreenType(saved("screenType"));
     const rhymes = saved("rhymeMode");
     this.lyrics.rhymeMode = ["always", "off"].includes(rhymes) ? rhymes : "auto";

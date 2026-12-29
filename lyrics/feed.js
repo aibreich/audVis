@@ -12,13 +12,30 @@ class LyricsFeed {
     this._onStatus = onStatus;
     this._found = new Map(); // song -> promise of lines
     this._clock = { time: 0, at: 0, rate: 0 };
+    this._shift = 0;
   }
 
   /** Position in the song (or since the page opened, for heard words). */
   get time() {
     if (this._heard) return performance.now() / 1000;
     const { time, at, rate } = this._clock;
-    return time + ((performance.now() - at) / 1000) * rate;
+    return time + ((Date.now() - at) / 1000) * rate;
+  }
+
+  /**
+   * The media element's clock is exact, but keeps counting when songs are
+   * joined without a gap. The player's own clock restarts with each song, but
+   * may update only now and then, so it is used just to spot such a shift.
+   */
+  _position({ time, playerTime }) {
+    if (!Number.isFinite(playerTime)) return time;
+    const shift = playerTime - time;
+    if (Math.abs(shift) < 1.5) this._shift = 0;
+    // A late clock only ever reads low, so the highest reading is the truest
+    else if (Math.abs(shift - this._shift) < 1.5) {
+      this._shift = Math.max(this._shift, shift);
+    } else this._shift = shift;
+    return time + this._shift;
   }
 
   /** @param {{tabId: number|null, track: MediaStreamTrack}} source */
@@ -50,7 +67,7 @@ class LyricsFeed {
       console.warn("Can't read what the tab is playing:", error);
       if (this._open && !this._heard) this._listen("Listening for words");
     }
-    if (this._open) this._timer = setTimeout(() => this._follow(tabId), 700);
+    if (this._open) this._timer = setTimeout(() => this._follow(tabId), 300);
   }
 
   _sync(playing) {
@@ -63,13 +80,10 @@ class LyricsFeed {
       this._load(song, playing);
     }
     if (this._heard) return;
-    // Ease out small differences; a visible jump only when the song was seeked
-    const drift = playing.time - this.time;
-    const time =
-      changed || Math.abs(drift) > 0.4 ? playing.time : this.time + drift * 0.3;
+    // Date.now() is shared between tabs, so the trip here adds no delay
     this._clock = {
-      time,
-      at: performance.now(),
+      time: this._position(playing),
+      at: playing.at,
       rate: playing.playing ? playing.rate : 0,
     };
   }
@@ -90,7 +104,8 @@ class LyricsFeed {
     if (!this._open || song !== this._song) return;
     if (lines.length) {
       this.stage.setLines([...LyricsFeed.titleCard(playing, lines), ...lines]);
-      this._onStatus(name);
+      const byWord = lines.some((line) => !line.byLine);
+      this._onStatus(`${name} (timed by ${byWord ? "word" : "line"})`);
     } else {
       this._listen(
         failed

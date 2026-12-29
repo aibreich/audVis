@@ -66,7 +66,7 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 
 Two sources, chosen automatically:
 
-- **Synced lyrics** (extension only): the extension reads the song title, artist and position from the music tab, and looks the song up on [LRCLIB](https://lrclib.net), a free lyrics library. That request contains the title, artist, album and length. Most songs are timed per line, so the timing of each word inside a line is estimated.
+- **Synced lyrics** (extension only): the extension reads the song title, artist and position from the music tab, and looks the song up on [LRCLIB](https://lrclib.net), a free lyrics library. That request contains the title, artist, album and length. Songs timed word by word are looked up on [Karalyr](https://karalyr.com) first, with the same details. Most songs are only timed per line; their lines appear whole as they start, because the moment of each word is unknown. The status line says which one you are seeing.
 - **Speech recognition** (microphone, shared tabs, and songs LRCLIB doesn't have): the browser's own `SpeechRecognition`. Most browsers send the audio to their servers for this. It is built for talking, so it misses many sung words. A shared tab can only be transcribed in recent Chrome and Edge; elsewhere the browser listens to the microphone.
 
 Neither runs unless Lyrics mode is open. If words run early or late, adjust **Lyrics timing**.

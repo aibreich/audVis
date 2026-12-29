@@ -3,8 +3,11 @@
  *
  *   line: { start, end, words: [{ text, start, end }] }   (seconds)
  *
+ * Most synced lyrics only say when a line starts. Those lines are marked
+ * `byLine`, and their words arrive together instead of at guessed moments.
+ *
  *   SongLyrics - the extension reads which song is playing, and time-synced
- *                lyrics come from lrclib.net
+ *                lyrics come from karalyr.com (per word) or lrclib.net
  *   HeardWords - the browser's speech recognition listens to the same audio
  */
 
@@ -39,6 +42,18 @@ function spreadWords(text, start, end) {
   });
 }
 
+/** A line whose word times are unknown: all of it appears as it starts. */
+function wholeLine(text, start, end) {
+  const words = spreadWords(text, start, end);
+  const stop = words.at(-1).end; // a fair guess, only used to judge the pace
+  const gap = Math.min(0.05, 0.35 / words.length);
+  words.forEach((word, i) => {
+    word.start = start + i * gap;
+    word.end = stop;
+  });
+  return { start, end: stop, words, byLine: true };
+}
+
 class SongLyrics {
   /** "[01:02.30] words" rows, with optional "<01:02.30>" marks per word. */
   static parseLrc(lrc) {
@@ -59,17 +74,19 @@ class SongLyrics {
       const marked = [
         ...text.matchAll(/<(\d+):(\d+(?:[.:]\d+)?)>\s*([^<]*)/g),
       ].filter((m) => m[3].trim());
-      const words = marked.length
-        ? marked.flatMap(([, m, s, chunk], w) => {
-            const from = seconds(m, s);
-            const next = marked[w + 1];
-            return spreadWords(
-              chunk,
-              from,
-              next ? seconds(next[1], next[2]) : Math.min(end, from + 1),
-            );
-          })
-        : spreadWords(plain, start, end);
+      if (!marked.length) {
+        lines.push(wholeLine(plain, start, end));
+        return;
+      }
+      const words = marked.flatMap(([, m, s, chunk], w) => {
+        const from = seconds(m, s);
+        const next = marked[w + 1];
+        return spreadWords(
+          chunk,
+          from,
+          next ? seconds(next[1], next[2]) : Math.min(end, from + 1),
+        );
+      });
       lines.push({ start, end: words.at(-1).end, words });
     });
     return lines;
@@ -131,8 +148,11 @@ class SongLyrics {
         .map((w) => ({ ...w, text: w.text.trim() }))
         .filter((w) => w.text && Number.isFinite(w.start));
       const end = Number(end_ms) / 1000 || start + 4;
-      const all = timed.length ? timed : spreadWords(text, start, end);
-      lines.push({ start, end: all.at(-1).end, words: all });
+      lines.push(
+        timed.length
+          ? { start, end: timed.at(-1).end, words: timed }
+          : wholeLine(text, start, end),
+      );
     }
     return lines.sort((a, b) => a.start - b.start);
   }
@@ -145,14 +165,30 @@ class SongLyrics {
     return record?.syncedLyrics ? SongLyrics.parseLrc(record.syncedLyrics) : [];
   }
 
-  static async _ask(path, params) {
+  static async _ask(address, params, headers = {}) {
     const query = new URLSearchParams(params);
-    const response = await fetch(`https://lrclib.net/api/${path}?${query}`, {
-      headers: { "Lrclib-Client": "audVis (browser extension)" },
-    });
+    const response = await fetch(`${address}?${query}`, { headers });
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`LRCLIB answered ${response.status}`);
+    if (!response.ok) throw new Error(`${address}: ${response.status}`);
     return response.json();
+  }
+
+  static _askLrclib(path, params) {
+    return SongLyrics._ask(`https://lrclib.net/api/${path}`, params, {
+      "Lrclib-Client": "audVis (browser extension)",
+    });
+  }
+
+  /** Karalyr is small, but everything in it is timed word by word. */
+  static async _findByWord(params) {
+    try {
+      const match = await SongLyrics._ask("https://karalyr.com/api/get", params);
+      const lines = SongLyrics._toLines(match);
+      return lines.some((l) => !l.byLine) ? lines : [];
+    } catch (error) {
+      console.warn("Word-timed lyrics lookup failed:", error);
+      return [];
+    }
   }
 
   /** @returns {Promise<Array>} lines, or [] when nobody has synced this song */
@@ -162,13 +198,17 @@ class SongLyrics {
     if (duration >= 1 && duration <= 3600) {
       exact.duration = Math.round(duration);
     }
-    const match = await SongLyrics._ask("get", exact);
+    // Without a length it could match another version of the song
+    const byWord = exact.duration ? await SongLyrics._findByWord(exact) : [];
+    if (byWord.length) return byWord;
+
+    const match = await SongLyrics._askLrclib("get", exact);
     if (match?.instrumental) return [];
     const lines = SongLyrics._toLines(match);
     if (lines.length) return lines;
 
     // Looser: without "(feat. ...)", "[Official Video]" or extra artists
-    const results = await SongLyrics._ask("search", {
+    const results = await SongLyrics._askLrclib("search", {
       track_name: title.replace(/\s*[([].*?[)\]]/g, "").trim() || title,
       artist_name: artist.split(/,| & | feat\.? /i)[0].trim(),
     });
@@ -192,13 +232,14 @@ class SongLyrics {
       .filter((m) => m.duration > 0)
       .sort((a, b) => Number(a.paused) - Number(b.paused))[0];
     if (!info?.title || !media) return null;
-    // YouTube keeps its own clock, which stays right when songs run together
     const player = document.getElementById("movie_player");
     return {
       title: info.title,
       artist: info.artist,
       album: info.album,
-      time: player?.getCurrentTime?.() ?? media.currentTime,
+      at: Date.now(),
+      time: media.currentTime,
+      playerTime: player?.getCurrentTime?.(),
       duration: player?.getDuration?.() ?? media.duration,
       playing: !media.paused,
       rate: media.playbackRate,
