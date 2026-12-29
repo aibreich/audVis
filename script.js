@@ -290,6 +290,87 @@ function hslToRgbBytes(h, s, l) {
   ];
 }
 
+/**
+ * Decides how colors reach the canvas.
+ *
+ * "oled": full saturation, lightness kept near the point where a hue is purest,
+ * and the wider Display-P3 range on screens that have it.
+ * "standard": exactly the color each mode asks for.
+ */
+class ScreenPalette {
+  /** Fainter than this, an OLED pixel is murky grey and smears; leave it off. */
+  static OLED_MIN_ALPHA = 0.06;
+
+  /**
+   * A canvas keeps its color range for life, so this is settled on page load.
+   * Ordinary screens keep an ordinary canvas: wide color gains nothing there.
+   */
+  static openContext(canvas) {
+    const wide = window.matchMedia("(color-gamut: p3)").matches;
+    return canvas.getContext("2d", {
+      colorSpace: wide ? "display-p3" : "srgb",
+    });
+  }
+
+  constructor(ctx) {
+    this.oled = true;
+    const wideCanvas =
+      ctx?.getContextAttributes?.().colorSpace === "display-p3" &&
+      !!window.CSS?.supports?.("color", "color(display-p3 1 0 0)");
+    // Read on every use: the window can move to another monitor.
+    this._wideScreen = wideCanvas
+      ? window.matchMedia("(color-gamut: p3)")
+      : null;
+  }
+
+  get wide() {
+    return this.oled && !!this._wideScreen?.matches;
+  }
+
+  get minAlpha() {
+    return this.oled ? ScreenPalette.OLED_MIN_ALPHA : 0;
+  }
+
+  /** H in degrees, S/L/alpha in 0..1. Returns a CSS color. */
+  hsl(h, s, l, alpha = 1) {
+    if (!this.oled) return `hsla(${h}, ${s * 100}%, ${l * 100}%, ${alpha})`;
+    const [r, g, b] = this.hslBytes(h, s, l);
+    return this.rgb(r, g, b, alpha);
+  }
+
+  /** Same color as hsl(), as [r, g, b] bytes to store and pass to rgb() later. */
+  hslBytes(h, s, l) {
+    if (!this.oled) return hslToRgbBytes(h, s, l);
+    // Past 50% a color only gets whiter, so louder sounds stop just above it.
+    let light = l <= 0.5 ? l : 0.5 + (l - 0.5) * 0.3;
+    // Pure blue looks far darker than any other hue; lift it a little.
+    const fromBlue = Math.abs((((h % 360) + 360) % 360) - 240);
+    light *= 1 + 0.16 * Math.max(0, 1 - fromBlue / 45);
+    return hslToRgbBytes(h, 1, light);
+  }
+
+  rgb(r, g, b, alpha = 1) {
+    return this.wide
+      ? `color(display-p3 ${r / 255} ${g / 255} ${b / 255} / ${alpha})`
+      : `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  /** Removes most of the grey from a mix and brings it to full brightness. */
+  purify(r, g, b) {
+    if (!this.oled) return [r, g, b];
+    const grey = Math.min(r, g, b) * 0.9;
+    const gain = 255 / Math.max(1, Math.max(r, g, b) - grey);
+    return [(r - grey) * gain, (g - grey) * gain, (b - grey) * gain];
+  }
+
+  /** Graph links: pale on a standard screen, the node's own color on OLED. */
+  link(pale, r, g, b, alpha) {
+    return this.oled
+      ? this.rgb(r, g, b, Math.min(1, alpha * 2.2))
+      : `rgba(${pale},${alpha})`;
+  }
+}
+
 class AudioVisualizer {
   constructor() {
     // Capture + analysis live in audio-engine.js; this class only draws.
@@ -298,7 +379,8 @@ class AudioVisualizer {
     this.animationId = null;
 
     this.canvas = document.getElementById("visualizer");
-    this.ctx = this.canvas.getContext("2d");
+    this.ctx = ScreenPalette.openContext(this.canvas);
+    this.palette = new ScreenPalette(this.ctx);
     this.canvas.width = 1400;
     this.canvas.height = 800;
 
@@ -487,6 +569,10 @@ class AudioVisualizer {
       this.visualType = e.target.value;
       this.saveUserPreferences(); // Save preference
     });
+    document.getElementById("screenType").addEventListener("change", (e) => {
+      this.setScreenType(e.target.value);
+      this.saveUserPreferences();
+    });
     document.getElementById("sensitivity").addEventListener("input", (e) => {
       this.sensitivity = parseFloat(e.target.value);
       const sensitivityValue = document.getElementById("sensitivityValue");
@@ -531,6 +617,15 @@ class AudioVisualizer {
       (e) => this.onDebugMenuKeydown(e),
       true,
     );
+  }
+
+  /** @param {string} type "standard", or "oled" (also used for anything else) */
+  setScreenType(type) {
+    const oled = type !== "standard";
+    this.palette.oled = oled;
+    document.body.classList.toggle("oled", oled);
+    const select = document.getElementById("screenType");
+    if (select) select.value = oled ? "oled" : "standard";
   }
 
   _isTextEntryTarget(el) {
@@ -597,6 +692,9 @@ class AudioVisualizer {
     const lines = [
       `visual: ${this.visualType}`,
       `canvas: ${this.canvas?.width ?? 0}×${this.canvas?.height ?? 0}`,
+      `screen: ${this.palette.oled ? "OLED" : "standard"}, ${
+        this.palette.wide ? "wide color (P3)" : "sRGB color"
+      }`,
       `audio: ${this.isPlaying ? "active" : "idle"}${
         sr ? `  ${sr} Hz` : ""
       }`,
@@ -659,7 +757,7 @@ class AudioVisualizer {
 
     // Ensure context is available
     if (!this.ctx) {
-      this.ctx = this.canvas.getContext("2d");
+      this.ctx = ScreenPalette.openContext(this.canvas);
     }
   }
 
@@ -1061,7 +1159,7 @@ class AudioVisualizer {
     if (this.visualType === "painter") {
       // Full clear + solid backdrop each frame (no stacked semi-transparent fills — those grey out the canvas).
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = "#0f1014";
+      ctx.fillStyle = this.palette.oled ? "#000" : "#0f1014";
       ctx.fillRect(0, 0, w, h);
     } else {
       ctx.clearRect(0, 0, w, h);
@@ -1073,7 +1171,9 @@ class AudioVisualizer {
     ctx.translate(w * 0.5, h * 0.5);
     ctx.scale(scale, scale);
     ctx.translate(-w * 0.5, -h * 0.5);
-    ctx.globalAlpha = 0.85 + Math.min(0.15, this.visualIntensity * 0.15);
+    ctx.globalAlpha = this.palette.oled
+      ? 1
+      : 0.85 + Math.min(0.15, this.visualIntensity * 0.15);
 
     switch (this.visualType) {
       case "circular":
@@ -1135,7 +1235,9 @@ class AudioVisualizer {
       raindrop.alpha -= 0.005 * decay; // Reduced from 0.01 to 0.005 for longer visibility
 
       // Remove raindrops that are off canvas or fully transparent
-      if (raindrop.y > this.canvas.height || raindrop.alpha <= 0) {
+      if (raindrop.y > this.canvas.height ||
+        raindrop.alpha <= this.palette.minAlpha
+      ) {
         this.raindrops.splice(i, 1);
       }
     }
@@ -1197,7 +1299,7 @@ class AudioVisualizer {
 
       const colorShift = this.behavior ? this.behavior.colorShift : 0;
       const hue = this.getHue(value, colorShift * 10);
-      this.ctx.strokeStyle = `hsla(${hue}, 70%, 60%, ${alpha})`;
+      this.ctx.strokeStyle = this.palette.hsl(hue, 0.7, 0.6, alpha);
       this.ctx.lineWidth = (value / 255) * 5 + 1;
 
       this.ctx.beginPath();
@@ -1225,7 +1327,7 @@ class AudioVisualizer {
   getPitchColor(position, level) {
     const loud = clamp01(level);
     const hue = this.getHue(position * 290, loud * 25);
-    return `hsl(${hue}, ${75 + loud * 20}%, ${34 + loud * 30}%)`;
+    return this.palette.hsl(hue, 0.75 + loud * 0.2, 0.34 + loud * 0.3);
   }
 
   // Draw a single rounded bar with flat color (rounded top only)
@@ -1291,7 +1393,7 @@ class AudioVisualizer {
       const height = (value / 255) * barHeight;
       const color = config.colorByPitch
         ? this.getPitchColor(i / (totalBars - 1), value / 255)
-        : `hsl(${this.getHue(value)}, 70%, 50%)`;
+        : this.palette.hsl(this.getHue(value), 0.7, 0.5);
 
       if (config.layout === "mirrored") {
         const y = config.origin === "top" ? 0 : h - height;
@@ -1467,8 +1569,9 @@ class AudioVisualizer {
 
       // Color based on frequency value (like other visualizations)
       const hue = this.getHue(value);
-      const saturation = 70 + (value / 255) * 20; // 70% to 90%
-      const lightness = 50 + (value / 255) * 30; // 50% to 80%
+      const saturation = 0.7 + (value / 255) * 0.2; // 70% to 90%
+      const lightness = 0.5 + (value / 255) * 0.3; // 50% to 80%
+      const color = this.palette.hsl(hue, saturation, lightness);
 
       // Draw trailing effect (fading trail)
       if (prevX !== x || prevY !== y) {
@@ -1487,7 +1590,12 @@ class AudioVisualizer {
           const trailAlpha = 0.3 * (1 - step / trailSteps); // Fade out trail
           const trailSize = circleSize * (1 - (step / trailSteps) * 0.5); // Shrink trail
 
-          this.ctx.fillStyle = `hsla(${hue}, ${saturation}%, ${lightness}%, ${trailAlpha})`;
+          this.ctx.fillStyle = this.palette.hsl(
+            hue,
+            saturation,
+            lightness,
+            trailAlpha,
+          );
           this.ctx.beginPath();
           this.ctx.arc(trailX, trailY, trailSize, 0, 2 * Math.PI);
           this.ctx.fill();
@@ -1495,7 +1603,7 @@ class AudioVisualizer {
       }
 
       // Draw main circle
-      this.ctx.fillStyle = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+      this.ctx.fillStyle = color;
       this.ctx.beginPath();
       this.ctx.arc(x, y, circleSize, 0, 2 * Math.PI);
       this.ctx.fill();
@@ -1506,7 +1614,7 @@ class AudioVisualizer {
         ? 110 + (1 - this.visualEnergy) * 20
         : 128;
       if (value > glowThreshold) {
-        this.ctx.shadowColor = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+        this.ctx.shadowColor = color;
         this.ctx.shadowBlur = circleSize * 2;
         this.ctx.fill();
         this.ctx.shadowBlur = 0; // Reset shadow
@@ -1767,7 +1875,7 @@ class AudioVisualizer {
       const hue = hueBase < 0 ? hueBase + 360 : hueBase;
       const sat = 0.78 + peak.v * 0.12;
       const light = 0.42 + peak.v * 0.22 + onset * 0.08;
-      const rgb = hslToRgbBytes(hue, sat, light);
+      const rgb = this.palette.hslBytes(hue, sat, light);
       const rr = rgb[0];
       const gg = rgb[1];
       const bb = rgb[2];
@@ -1886,7 +1994,13 @@ class AudioVisualizer {
         if (dx * dx + dy * dy > d2Thr) continue;
         const alpha = Math.min(aArr[k], aArr[j]) * 0.22;
         if (alpha < 0.028) continue;
-        ctx.strokeStyle = `rgba(210,218,242,${alpha})`;
+        ctx.strokeStyle = this.palette.link(
+          "210,218,242",
+          rArr[k],
+          gArr[k],
+          bArr[k],
+          alpha,
+        );
         ctx.beginPath();
         ctx.moveTo(sxArr[k], syArr[k]);
         ctx.lineTo(sxArr[j], syArr[j]);
@@ -1901,7 +2015,13 @@ class AudioVisualizer {
       for (let k = 0; k < count - 1 && lineBudget > 0; k++) {
         const alpha = Math.min(aArr[k], aArr[k + 1]) * 0.2;
         if (alpha < 0.03) continue;
-        ctx.strokeStyle = `rgba(190, 215, 255, ${alpha})`;
+        ctx.strokeStyle = this.palette.link(
+          "190,215,255",
+          rArr[k],
+          gArr[k],
+          bArr[k],
+          alpha,
+        );
         ctx.beginPath();
         ctx.moveTo(sxArr[k], syArr[k]);
         ctx.lineTo(sxArr[k + 1], syArr[k + 1]);
@@ -1913,10 +2033,15 @@ class AudioVisualizer {
     for (let u = 0; u < count; u++) {
       const k = idxs[u];
       const alpha = aArr[k];
-      if (alpha < 0.02) continue;
+      if (alpha < Math.max(0.02, this.palette.minAlpha)) continue;
       const sz = sArr[k];
       if (sz < 0.45) continue;
-      ctx.fillStyle = `rgba(${rArr[k]},${gArr[k]},${bArr[k]},${alpha * 0.96})`;
+      ctx.fillStyle = this.palette.rgb(
+        rArr[k],
+        gArr[k],
+        bArr[k],
+        alpha * 0.96,
+      );
       ctx.beginPath();
       ctx.arc(sxArr[k], syArr[k], sz * 0.56, 0, Math.PI * 2);
       ctx.fill();
@@ -2080,9 +2205,10 @@ class AudioVisualizer {
       p.x3d = x3d;
       p.y3d = y3d;
       p.z3d = z3d;
-      p.r = rCol | 0;
-      p.g = gCol | 0;
-      p.b = bCol | 0;
+      const rgb = this.palette.purify(rCol, gCol, bCol);
+      p.r = rgb[0] | 0;
+      p.g = rgb[1] | 0;
+      p.b = rgb[2] | 0;
       p.size = baseSize;
       p.born = now;
     }
@@ -2154,7 +2280,13 @@ class AudioVisualizer {
         if (dx * dx + dy * dy > d2Thr) continue;
         const alpha = Math.min(aArr[k], aArr[j]) * 0.22;
         if (alpha < 0.03) continue;
-        ctx.strokeStyle = `rgba(180,200,230,${alpha})`;
+        ctx.strokeStyle = this.palette.link(
+          "180,200,230",
+          rArr[k],
+          gArr[k],
+          bArr[k],
+          alpha,
+        );
         ctx.beginPath();
         ctx.moveTo(sxArr[k], syArr[k]);
         ctx.lineTo(sxArr[j], syArr[j]);
@@ -2166,7 +2298,13 @@ class AudioVisualizer {
       for (let k = 0; k < count - 1; k++) {
         const alpha = Math.min(aArr[k], aArr[k + 1]) * 0.18;
         if (alpha < 0.028) continue;
-        ctx.strokeStyle = `rgba(140,190,255,${alpha})`;
+        ctx.strokeStyle = this.palette.link(
+          "140,190,255",
+          rArr[k],
+          gArr[k],
+          bArr[k],
+          alpha,
+        );
         ctx.beginPath();
         ctx.moveTo(sxArr[k], syArr[k]);
         ctx.lineTo(sxArr[k + 1], syArr[k + 1]);
@@ -2177,10 +2315,15 @@ class AudioVisualizer {
     for (let u = 0; u < count; u++) {
       const k = idxs[u];
       const alpha = aArr[k];
-      if (alpha < 0.02) continue;
+      if (alpha < Math.max(0.02, this.palette.minAlpha)) continue;
       const sz = sArr[k];
       if (sz < 0.35) continue;
-      ctx.fillStyle = `rgba(${rArr[k]},${gArr[k]},${bArr[k]},${alpha * 0.92})`;
+      ctx.fillStyle = this.palette.rgb(
+        rArr[k],
+        gArr[k],
+        bArr[k],
+        alpha * 0.92,
+      );
       ctx.beginPath();
       ctx.arc(sxArr[k], syArr[k], sz * 0.5, 0, Math.PI * 2);
       ctx.fill();
@@ -2211,6 +2354,10 @@ class AudioVisualizer {
       localStorage.setItem("audVis_visualType", visualType);
       localStorage.setItem("audVis_sensitivity", sensitivity);
       localStorage.setItem("audVis_hueOffset", hueOffset);
+      localStorage.setItem(
+        "audVis_screenType",
+        this.palette.oled ? "oled" : "standard",
+      );
 
       // Save additional preferences
       localStorage.setItem("audVis_lastUsed", new Date().toISOString());
@@ -2231,6 +2378,7 @@ class AudioVisualizer {
       const savedVisualType = localStorage.getItem("audVis_visualType");
       const savedSensitivity = localStorage.getItem("audVis_sensitivity");
       const savedHueOffset = localStorage.getItem("audVis_hueOffset");
+      this.setScreenType(localStorage.getItem("audVis_screenType"));
 
       if (savedVisualType) {
         const visualTypeSelect = document.getElementById("visualType");
@@ -2295,12 +2443,14 @@ class AudioVisualizer {
       localStorage.removeItem("audVis_visualType");
       localStorage.removeItem("audVis_sensitivity");
       localStorage.removeItem("audVis_hueOffset");
+      localStorage.removeItem("audVis_screenType");
       console.log("Preferences cleared");
 
       // Reset to defaults
       this.visualType = "frequency3x";
       this.sensitivity = 1.0;
       this.hueOffset = 200;
+      this.setScreenType("oled");
 
       // Update UI
       const visualTypeSelect = document.getElementById("visualType");

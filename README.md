@@ -21,10 +21,11 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
 - **Controls**
   - **Sensitivity** slider
   - **Hue** (global palette rotation)
+  - **Screen**: *OLED* (default) uses pure black, fully saturated colors, and Display-P3 wide color where the screen supports it. *Standard* is the softer original look
   - **Fullscreen mode** with auto-hiding UI (mouse move / click shows controls)
   - **Pause/Stop** (stops animation + tears down streams)
   - **Reset preferences**
-- **Preferences persistence** using `localStorage` (mode, sensitivity, hue)
+- **Preferences persistence** using `localStorage` (mode, sensitivity, hue, screen)
 - **Mobile-friendly layout** + touch optimizations
 
 ## Demo
@@ -126,7 +127,7 @@ audVis/
   - Desktop screen share with audio (when browser supports audio sharing)
   - 7 visualization modes listed in the UI
   - Fullscreen mode with auto-hide controls
-  - Preference save/load/reset (mode, sensitivity, hue)
+  - Preference save/load/reset (mode, sensitivity, hue, screen)
   - Performance-minded rendering (buffer reuse, FPS throttle)
 
 - ⚠️ **In-progress / partially implemented**

@@ -423,6 +423,33 @@ header p {
   box-shadow: none;
 }
 
+/* OLED: every pixel that isn't content is pure black, so it is switched off.
+   Panels are told apart by thin outlines instead of grey fills. */
+body.oled {
+  --md-sys-color-background: #000;
+  --md-sys-color-surface: #000;
+  --md-sys-color-surface-variant: #000;
+  --md-sys-color-outline: rgba(255, 255, 255, 0.16);
+  --md-sys-color-outline-strong: rgba(255, 255, 255, 0.24);
+  --elevation-1: 0 0 0 1px var(--md-sys-color-outline);
+  background: #000;
+}
+
+body.oled select option {
+  background-color: #000;
+  color: var(--md-sys-color-on-surface);
+}
+
+body.oled #visualizer {
+  background: #000;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+body.oled .fullscreen-mode {
+  background: #000 !important;
+}
+
 /* The extension window opens beside the music, so the space goes to the canvas */
 body.extension header {
   display: none;

@@ -6,6 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <meta name="theme-color" content="#000000" />
     <title>Audio Visualizer</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +16,7 @@
     />
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
+  <body class="oled">
     <div class="container">
       <header>
         <h1>Audio Visualizer</h1>
@@ -55,6 +56,14 @@
               <option value="circles">Circles</option>
               <option value="audioGeometry">Audio Geometry</option>
               <option value="painter">Painter (3D graph)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="screenType">Screen:</label>
+            <select id="screenType">
+              <option value="oled" selected>OLED</option>
+              <option value="standard">Standard</option>
             </select>
           </div>
 
