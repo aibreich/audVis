@@ -4,132 +4,105 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <meta name="theme-color" content="#000000" />
     <title>Audio Visualizer</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700;800;900&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
-    <div class="container">
-      <header>
-        <h1>Audio Visualizer</h1>
-        <p>Transform your audio into stunning visual art</p>
-        <a href="demo.html" class="demo-link" target="_blank"
-          >Learn How to Use</a
-        >
-      </header>
+  <body class="app oled">
+    <canvas id="visualizer" aria-label="Visualization"></canvas>
 
-      <div class="controls">
-        <div class="controls-actions">
-          <button id="startBtn" class="btn primary">Start Microphone</button>
-          <button id="screenShareBtn" class="btn screen-share">
-            Share Screen / System Audio
-          </button>
-          <button id="stopBtn" class="btn stop" type="button" hidden>
-            ⏸ Pause
+    <section id="intro">
+      <h1>Audio Visualizer</h1>
+      <p id="introText">This is a preview. Choose what it should listen to.</p>
+      <div class="intro-actions">
+        <button id="screenShareBtn" class="btn primary" type="button">
+          Tab or system audio
+        </button>
+        <button id="startBtn" class="btn" type="button">Microphone</button>
+      </div>
+      <a href="demo.html" target="_blank">How it works</a>
+    </section>
+
+    <footer id="dock">
+      <p id="statusText" role="status"></p>
+      <div class="dock-row">
+        <div id="modes" role="radiogroup" aria-label="Visualization"></div>
+        <div class="tools">
+          <button id="stopBtn" class="tool" type="button" aria-label="Pause" title="Pause" hidden>
+            <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
           </button>
           <button
-            id="fullscreenBtn"
-            class="btn fullscreen icon-only"
+            id="settingsBtn"
+            class="tool"
             type="button"
-            aria-label="Toggle fullscreen"
+            aria-label="Settings"
+            title="Settings"
+            aria-expanded="false"
+            aria-controls="settings"
           >
-            ⛶
+            <svg viewBox="0 0 24 24">
+              <path d="M4 8h9M19 8h1M4 16h1M11 16h9" />
+              <circle cx="16" cy="8" r="2.5" />
+              <circle cx="8" cy="16" r="2.5" />
+            </svg>
+          </button>
+          <button id="fullscreenBtn" class="tool" type="button" aria-label="Fullscreen" title="Fullscreen (F)">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+            </svg>
           </button>
         </div>
+      </div>
 
-        <div class="controls-row">
-          <div class="control-group">
-            <label for="visualType">Visualization Type:</label>
-            <select id="visualType">
-              <option value="circular">Circular</option>
-              <option value="frequency2x">Frequency 2x</option>
-              <option value="frequency3x" selected>Rain Drops</option>
-              <option value="frequency4x">Frequency Bars</option>
-              <option value="circles">Circles</option>
-              <option value="audioGeometry">Audio Geometry</option>
-              <option value="painter">Painter (3D graph)</option>
-            </select>
-          </div>
+      <div id="settings" hidden>
+        <label for="sensitivity">Sensitivity</label>
+        <output id="sensitivityValue" for="sensitivity"></output>
+        <input type="range" id="sensitivity" min="0.1" max="2" step="0.1" />
 
-          <div class="control-group">
-            <label for="sensitivity">Sensitivity:</label>
-            <input
-              type="range"
-              id="sensitivity"
-              min="0.1"
-              max="2.0"
-              step="0.1"
-              value="1.0"
-            />
-            <span id="sensitivityValue">1.0</span>
-          </div>
+        <label for="hueOffset">Hue</label>
+        <output id="hueOffsetValue" for="hueOffset"></output>
+        <input type="range" id="hueOffset" min="0" max="360" step="1" />
 
-          <div class="control-group">
-            <label for="hueOffset">Hue:</label>
-            <input
-              type="range"
-              id="hueOffset"
-              min="0"
-              max="360"
-              step="1"
-              value="200"
-            />
-            <span id="hueOffsetValue">200</span>
-          </div>
+        <label for="screenType">Screen</label>
+        <select id="screenType">
+          <option value="oled">OLED</option>
+          <option value="standard">Standard</option>
+        </select>
 
-          <div class="control-group reset-group">
-            <button id="resetPreferencesBtn" class="btn reset">
-              Reset Preferences
-            </button>
-          </div>
+        <div class="lyrics-only">
+          <label for="rhymeMode">Highlight rhymes</label>
+          <select id="rhymeMode">
+            <option value="auto">In rap</option>
+            <option value="always">Always</option>
+            <option value="off">Never</option>
+          </select>
+
+          <label for="lyricsOffset">Lyrics timing</label>
+          <output id="lyricsOffsetValue" for="lyricsOffset"></output>
+          <input type="range" id="lyricsOffset" min="-3" max="3" step="0.05" />
         </div>
-      </div>
 
-      <div class="visualizer-container">
-        <div
-          id="debugMenu"
-          class="debug-menu"
-          hidden
-          role="dialog"
-          aria-label="Debug information"
-          aria-hidden="true"
-        >
-          <div class="debug-menu-header">
-            <span class="debug-menu-title">Debug</span>
-            <button
-              type="button"
-              class="debug-menu-close"
-              aria-label="Close debug menu"
-            >
-              ×
-            </button>
-          </div>
-          <pre id="debugMenuReadout" class="debug-menu-readout"></pre>
-          <p class="debug-menu-hint">
-            <kbd class="demo-kbd">D</kbd> toggle ·
-            <kbd class="demo-kbd">Esc</kbd> close
-          </p>
-        </div>
-        <canvas id="visualizer" width="1200" height="800"></canvas>
-        <!-- <div class="audio-info">
-          <div id="frequency">Frequency: -- Hz</div>
-          <div id="volume">Volume: -- dB</div>
-        </div> -->
+        <button id="resetPreferencesBtn" class="btn" type="button">
+          Reset settings
+        </button>
       </div>
+    </footer>
 
-      <div class="status">
-        <div id="statusText">Ready to start</div>
-      </div>
+    <div id="debugMenu" role="dialog" aria-label="Debug information" hidden>
+      <button type="button" class="debug-menu-close" aria-label="Close">×</button>
+      <pre id="debugMenuReadout"></pre>
     </div>
 
     <script src="audio-engine.js"></script>
+    <script src="lyrics/rhymes.js"></script>
+    <script src="lyrics/timing.js"></script>
+    <script src="lyrics/source.js"></script>
+    <script src="lyrics/stage.js"></script>
+    <script src="lyrics/feed.js"></script>
+    <script src="scenes.js"></script>
     <script src="script.js"></script>
   </body>
 </html>

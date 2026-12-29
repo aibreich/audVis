@@ -11,26 +11,23 @@ A lightweight, real-time audio visualizer inspired by classic Xbox‑era visuals
   - **Chrome / Edge extension (desktop)**: listens to a music tab or installed app window with no sharing prompt or "Sharing..." bar
   - **Mobile**: microphone only. Mobile browsers don't let a page capture other apps' audio
 - **Visualization modes**
-  - **Circular**
-  - **Frequency 2x** (mirrored bars from bottom)
-  - **Rain Drops** (`frequency3x`, mirrored bars from top + raindrop overlay)
-  - **Frequency Bars** (`frequency4x`, 4-quadrant center-out)
-  - **Circles** (up to 64 points + trail)
-  - **Audio Geometry** (FFT-driven 3D-style point ring with links)
-  - **Painter** (3D graph of spectral peaks)
-- **Controls**
-  - **Sensitivity** slider
-  - **Hue** (global palette rotation)
-  - **Fullscreen mode** with auto-hiding UI (mouse move / click shows controls)
-  - **Pause/Stop** (stops animation + tears down streams)
-  - **Reset preferences**
-- **Preferences persistence** using `localStorage` (mode, sensitivity, hue)
+  - **Lyrics**: words appear as they are sung in a 3D space. Stressed words are larger and pull the camera in, strong lines change its angle, and rhymes share a color in rap
+  - **Sphere**, **Spikes**, **Knot** (WebGL): a globe, magnetic liquid with a spike for every pitch and a knotted rope, each made of thousands of points that the spectrum moves
+  - **Rain Drops** (`frequency3x`), **Frequency Bars** (`frequency4x`)
+  - **Circular** (ring with echoes)
+  - **Audio Geometry** (mirrored 3D point thread)
+- **Controls** (hidden while music plays; move the mouse or tap)
+  - **Sensitivity**, **Hue**, **Fullscreen**, **Pause**, **Reset settings**
+  - **Screen**: *OLED* (default) uses pure black, fully saturated colors, and Display-P3 wide color where the screen supports it. *Standard* is softer
+  - Lyrics mode adds **Highlight rhymes** (in rap, always, never) and **Lyrics timing**
+  - Keys: `←` `→` change mode, `F` fullscreen, `D` performance readout
+- **Preferences persistence** using `localStorage` (mode and all settings)
 - **Mobile-friendly layout** + touch optimizations
 
-## Demo
+## Pages
 
-- **`index.html`**: the actual visualizer app (canvas + controls).
-- **`demo.html`**: a static “how to use” page. Note: it may mention features that are not currently wired into `index.html` (see **Roadmap**).
+- **`index.html`**: the visualizer.
+- **`demo.html`**: a short guide.
 
 ## Installation
 
@@ -65,24 +62,16 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 
 **After a code change**: click the reload arrow on the extension's card, close the visualizer, then open it again.
 
-## Usage
+## Lyrics mode
 
-- **Start microphone**
-  - Open `index.html`
-  - Click **Start Microphone**
-  - Approve permission prompt
-- **Visualize system/screen audio (desktop)**
-  - Click **Share Screen / System Audio**
-  - Select a tab/window/screen
-  - If the picker offers it, enable **Share audio**
-- **Switch modes**
-  - Use **Visualization Type** dropdown
-- **Tune visuals**
-  - Increase **Sensitivity** for stronger response
-  - Adjust **Hue** to rotate the color palette
-- **Fullscreen**
-  - Click the fullscreen button (⛶)
-  - Move mouse / click to reveal controls; press **Esc** to exit
+Two sources, chosen automatically:
+
+- **Synced lyrics** (extension only): the extension reads the song title, artist, album and position from the music tab and combines what free libraries know: [Better Lyrics](https://better-lyrics.boidu.dev/) leads, QQ Music (served by Better Lyrics) adds word times and [LRCLIB](https://lrclib.net) checks the words and the clock. [Karalyr](https://karalyr.com) is asked when those have no word times. Lines without word times appear whole as they start. (LRCLIB has word times for some songs, but they are computed and drift in sung parts, so they are ignored.) Each request contains the title, artist, album and length. QQ Music often mishears words, so when another library has the song, QQ Music only supplies the word times. Where its lines start unevenly, each line is moved to where the other library has it. If a library's file is seconds off from start to end (made for another release), and two others agree on that, the whole song is moved. Words that a library blanks out (`****`) are filled in from the others. The status line names every library that contributed and the kind of timing.
+- **Speech recognition** (microphone, shared tabs, and songs LRCLIB doesn't have): the browser's own `SpeechRecognition`. Most browsers send the audio to their servers for this. It is built for talking, so it misses many sung words. A shared tab can only be transcribed in recent Chrome and Edge; elsewhere the browser listens to the microphone.
+
+Neither runs unless Lyrics mode is open. If words run early or late, adjust **Lyrics timing**.
+
+Rhymes are matched by sound, using a pronunciation list in `lyrics/rhyme-data.js` (English). A song counts as rap when it has many syllables per second.
 
 ## Project Structure
 
@@ -90,8 +79,17 @@ The visualizer opens in its own window. **Pause** and closing the window stop th
 audVis/
 ├─ index.html            # Main app shell (controls + canvas)
 ├─ audio-engine.js       # Audio capture + analysis (no drawing)
-├─ script.js             # Render loop, all visual modes, UI
-├─ styles.css            # Material-inspired dark UI + fullscreen overlay behavior
+├─ script.js             # Render loop, 2D modes, UI
+├─ scenes.js             # WebGL modes: Sphere, Spikes, Knot
+├─ lyrics/
+│  ├─ source.js          # lyrics lookup and parsing, speech recognition
+│  ├─ timing.js          # combines the words of one library with the times of another
+│  ├─ feed.js            # Picks a source and follows the song position
+│  ├─ stage.js           # Poster layout, camera and drawing
+│  ├─ rhymes.js          # Rhyme matching
+│  └─ rhyme-data.js      # Pronunciations (generated)
+├─ fonts/                # Archivo (SIL Open Font License)
+├─ styles.css            # Page and help page styles
 ├─ manifest.json         # Makes this folder loadable as a Chrome / Edge extension
 ├─ extension/            # Extension background script + icons
 ├─ demo.html             # Static usage/demo page (no app logic)
@@ -101,8 +99,7 @@ audVis/
 ## Architecture
 
 - **UI (HTML/CSS)**
-  - Controls in `index.html` are bound in `AudioVisualizer.setupEventListeners()`
-  - Fullscreen mode is a **CSS-driven layout** (`.fullscreen-mode`, `.show-ui`) with JS controlling visibility timing
+  - Controls in `index.html` are bound in `AudioVisualizer.setupEventListeners()`. The mode list comes from `MODES` in `script.js`
 - **Audio input** (`AudioCapture` in `audio-engine.js`)
   - `openMicrophone()` and `openSystemAudio()` return a stream; `AudioVisualizer.startAudio()` handles both the same way
   - `openExtensionTab()` is the extension's source. Browsers mute a tab while it is captured this way, so the engine plays the sound on (`playThrough`)
@@ -116,48 +113,12 @@ audVis/
   - `StyleEngine` (in `script.js`) turns bands and beats into a smooth **behavior profile**
   - Tuning values (`rangeDb`, `attackMs`, `releaseMs`, `tiltDbPerOctave`, ...) are at the top of `AudioEngine`
 - **Render loop**
-  - `startVisualization()` runs `requestAnimationFrame` with an explicit **FPS throttle** (`targetFPS = 45`)
-  - Audio is analysed on every display frame; drawn frames then update style → `draw()` dispatches to the current mode renderer
+  - `startVisualization()` runs `requestAnimationFrame` at up to 60 fps (`targetFPS`)
+  - Audio is analysed on every display frame. Smoothing and new particles run on a 30 Hz tick, so their pace doesn't depend on the screen; `draw()` dispatches to the current mode
 
-## Feature Inventory (audit)
+## Adding a mode
 
-- ✅ **Completed**
-  - Microphone input
-  - Desktop screen share with audio (when browser supports audio sharing)
-  - 7 visualization modes listed in the UI
-  - Fullscreen mode with auto-hide controls
-  - Preference save/load/reset (mode, sensitivity, hue)
-  - Performance-minded rendering (buffer reuse, FPS throttle)
-
-- ⚠️ **In-progress / partially implemented**
-  - `demo.html` is maintained alongside `index.html`; if a mode is missing from either, treat that as a bug.
-
-- ❌ **Planned / scaffolded but not integrated**
-  - **Audio file upload**: no UI control and no implementation path in `script.js` currently.
-  - **Preferences import/export UI**: `exportPreferences()` / `importPreferences()` exist in `script.js`, but no UI elements call them.
-
-## Performance Notes
-
-- **Known hotspots**
-  - **Bars + raindrops**: raindrop timers per bar + per-frame updates can add overhead on low-end devices.
-  - **Multiple global event listeners**: fullscreen handlers add listeners on enter; cleanup happens on stop.
-- **Current mitigations in code**
-  - `targetFPS = 45` throttling
-  - Typed arrays + buffer reuse (no per-frame allocations in hot paths)
-  - Hard caps (e.g., circles limited to 64)
-- **Suggested next optimizations**
-  - Consider devicePixelRatio-aware canvas scaling with a capped DPR (reduces fill-rate cost on high-DPI)
-  - Ensure fullscreen event listeners are removed on exit (currently cleaned up on `stopVisualizer()`, but not on `exitFullscreen()` alone)
-
-## Roadmap
-
-- **UI improvements**
-  - Tighten `demo.html` to reflect the live feature set
-  - Optional: formalize the Material-inspired dark theme (tokens already exist in `styles.css`)
-- **Performance**
-  - Adaptive quality mode (auto-tune FPS / particle count based on frame time)
-- **More visual modes**
-  - Add new `drawX()` method + dropdown option + switch case in `AudioVisualizer.draw()`
+Add it to `MODES` in `script.js`, then add a `drawX()` method and a case in `AudioVisualizer.draw()`. Get colors from `this.palette`, so the Screen setting applies, and sizes from `this.view`.
 
 ## Contributing
 
